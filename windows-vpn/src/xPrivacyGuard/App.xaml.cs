@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
+using System.Windows.Interop;
 using xPrivacyGuard.Models;
 using xPrivacyGuard.Services;
 using Forms = System.Windows.Forms;
@@ -10,6 +13,19 @@ namespace xPrivacyGuard;
 
 public partial class App : System.Windows.Application
 {
+    private const string SingleInstanceMutexName = @"Global\xPrivacyGuard_SingleInstance_9A6E4D12";
+    private const string ActivateEventName = @"Global\xPrivacyGuard_Activate_9A6E4D12";
+    private const int AsfwAny = -1;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    private Mutex? _singleInstanceMutex;
+    private EventWaitHandle? _activateEvent;
+    private RegisteredWaitHandle? _activateWaitHandle;
     private Forms.NotifyIcon? _trayIcon;
     private MainWindow? _mainWindow;
     private Icon? _iconConnected;
@@ -50,6 +66,15 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        var startHidden = e.Args.Any(x => string.Equals(x, "--background", StringComparison.OrdinalIgnoreCase));
+
+        // Enforce a single running instance; if already running, bring the existing window to front and exit.
+        if (!AcquireSingleInstance(startHidden))
+        {
+            Shutdown();
+            return;
+        }
+
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         LoadTrayIcons();
 
@@ -59,7 +84,6 @@ public partial class App : System.Windows.Application
         _mainWindow.ShowInTaskbar = false;
         CreateTrayIcon();
 
-        var startHidden = e.Args.Any(x => string.Equals(x, "--background", StringComparison.OrdinalIgnoreCase));
         if (!startHidden)
         {
             _mainWindow.Show();
@@ -69,6 +93,97 @@ public partial class App : System.Windows.Application
         else
         {
             _mainWindow.StartAutoConnectIfEnabled();
+        }
+    }
+
+    private bool AcquireSingleInstance(bool startHidden)
+    {
+        bool createdNew;
+        try
+        {
+            _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out createdNew);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Another instance (likely in another privilege context) already owns the mutex.
+            createdNew = false;
+        }
+
+        if (!createdNew)
+        {
+            _singleInstanceMutex?.Dispose();
+            _singleInstanceMutex = null;
+
+            if (!startHidden)
+            {
+                SignalExistingInstance();
+            }
+            return false;
+        }
+
+        try
+        {
+            _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName);
+            _activateWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                _activateEvent,
+                (_, _) => Dispatcher.BeginInvoke(ShowMainWindow),
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch
+        {
+            // Non-fatal: single-instance mutex still prevents duplicates even if event registration fails.
+        }
+
+        return true;
+    }
+
+    private static void SignalExistingInstance()
+    {
+        try
+        {
+            AllowSetForegroundWindow(AsfwAny);
+        }
+        catch
+        {
+        }
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                if (EventWaitHandle.TryOpenExisting(ActivateEventName, out var existingEvent))
+                {
+                    using (existingEvent)
+                    {
+                        existingEvent.Set();
+                    }
+                    return;
+                }
+            }
+            catch
+            {
+                return;
+            }
+
+            Thread.Sleep(50);
+        }
+    }
+
+    private void ReleaseSingleInstance()
+    {
+        try { _activateWaitHandle?.Unregister(null); } catch { }
+        _activateWaitHandle = null;
+
+        try { _activateEvent?.Dispose(); } catch { }
+        _activateEvent = null;
+
+        if (_singleInstanceMutex is not null)
+        {
+            try { _singleInstanceMutex.ReleaseMutex(); } catch { }
+            try { _singleInstanceMutex.Dispose(); } catch { }
+            _singleInstanceMutex = null;
         }
     }
 
@@ -154,11 +269,21 @@ public partial class App : System.Windows.Application
     private void ShowMainWindow()
     {
         if (_mainWindow is null) return;
-        _mainWindow.Show();
+        if (!_mainWindow.IsVisible)
+            _mainWindow.Show();
         _mainWindow.ShowInTaskbar = true;
         if (_mainWindow.WindowState == WindowState.Minimized)
             _mainWindow.WindowState = WindowState.Normal;
+
+        var hwnd = new WindowInteropHelper(_mainWindow).Handle;
+        if (hwnd != 0)
+            SetForegroundWindow(hwnd);
+
+        var wasTopmost = _mainWindow.Topmost;
+        _mainWindow.Topmost = true;
+        _mainWindow.Topmost = wasTopmost;
         _mainWindow.Activate();
+        _mainWindow.Focus();
     }
 
     private void ExitApplication()
@@ -171,6 +296,7 @@ public partial class App : System.Windows.Application
         _trayIcon?.Dispose();
         _trayIcon = null;
         DisposeTrayIcons();
+        ReleaseSingleInstance();
         Shutdown();
     }
 
@@ -178,6 +304,7 @@ public partial class App : System.Windows.Application
     {
         _trayIcon?.Dispose();
         DisposeTrayIcons();
+        ReleaseSingleInstance();
         base.OnExit(e);
     }
 
