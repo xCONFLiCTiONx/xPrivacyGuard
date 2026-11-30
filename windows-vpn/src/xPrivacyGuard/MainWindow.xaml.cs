@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private readonly WindowStateStore _windowStateStore = new();
     private readonly StartupManager _startupManager = new();
     private readonly VpnEngineService _vpnEngine;
+    private readonly StatusIpcServer _statusIpcServer;
 
     private AppSettings _settings = new();
     private readonly ObservableCollection<TrafficLogEntry> _trafficLog = [];
@@ -62,6 +63,9 @@ public partial class MainWindow : Window
         _vpnEngine.StateChanged += OnVpnStateChanged;
         _vpnEngine.TrafficLogged += OnTrafficLogged;
         _vpnEngine.IdentityEnrolled += OnIdentityEnrolled;
+
+        _statusIpcServer = new StatusIpcServer(() => _vpnEngine.Snapshot, () => _settings);
+        _statusIpcServer.Start();
 
         TrafficLogList.ItemsSource = _trafficLog;
 
@@ -206,6 +210,7 @@ public partial class MainWindow : Window
         }
 
         _telemetryTimer.Stop();
+        try { _statusIpcServer.Dispose(); } catch { }
         try { Task.Run(async () => await _vpnEngine.DisposeAsync().ConfigureAwait(false)).Wait(2000); } catch { }
     }
 

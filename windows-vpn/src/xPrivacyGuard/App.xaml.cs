@@ -34,6 +34,15 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        EventManager.RegisterClassHandler(
+            typeof(FrameworkElement),
+            UIElement.GotKeyboardFocusEvent,
+            new System.Windows.Input.KeyboardFocusChangedEventHandler((s, _) =>
+            {
+                if (s is FrameworkElement fe && fe.FocusVisualStyle != null)
+                    fe.FocusVisualStyle = null;
+            }),
+            handledEventsToo: true);
         base.OnStartup(e);
 
         // Enforce Administrator elevation even if launched from a non-elevated shell/debugger.
