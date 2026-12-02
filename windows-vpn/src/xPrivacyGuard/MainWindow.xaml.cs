@@ -83,14 +83,14 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        ApplyDarkWindowChrome();
+        ApplyDarkWindowChrome(this);
     }
 
-    private void ApplyDarkWindowChrome()
+    private static void ApplyDarkWindowChrome(Window window)
     {
         try
         {
-            var hwnd = new WindowInteropHelper(this).Handle;
+            var hwnd = new WindowInteropHelper(window).Handle;
             if (hwnd == 0) return;
 
             var dark = 1;
@@ -783,8 +783,163 @@ public partial class MainWindow : Window
         }
     }
 
+    private enum BackupExportChoice
+    {
+        Cancel,
+        StripSecrets,
+        IncludeSecrets
+    }
+
+    private BackupExportChoice ShowBackupSecretsDialog(AppSettings settings)
+    {
+        var presentSecrets = new List<string>();
+        if (!string.IsNullOrWhiteSpace(settings.CloudflareOne?.AccessToken))
+            presentSecrets.Add("Cloudflare One Access Token");
+        if (!string.IsNullOrWhiteSpace(settings.CloudflareOne?.ServiceClientSecret))
+            presentSecrets.Add("Cloudflare One Service Client Secret");
+        if (!string.IsNullOrWhiteSpace(settings.XSecurityApiKey))
+            presentSecrets.Add("xSecurity API Key");
+
+        var choice = BackupExportChoice.Cancel;
+        var bgBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x12, 0x12, 0x14));
+        var surfaceBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1A, 0x1A, 0x1E));
+        var borderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x2C, 0x2C, 0x33));
+        var accentBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF3, 0x80, 0x20));
+        var dangerBgBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x14, 0x17));
+        var dangerBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xEF, 0x44, 0x44));
+        var raisedBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x22, 0x22, 0x27));
+        var textBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF4, 0xF5));
+        var mutedBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xA1, 0xA1, 0xAA));
+
+        var dialog = new Window
+        {
+            Title = "Backup Export — Credentials Detected",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            MaxWidth = 520,
+            ShowInTaskbar = false,
+            Background = bgBrush,
+            Foreground = textBrush
+        };
+        dialog.SourceInitialized += (_, _) => ApplyDarkWindowChrome(dialog);
+
+        var card = new System.Windows.Controls.Border
+        {
+            Background = surfaceBrush,
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(18),
+            Margin = new Thickness(16)
+        };
+
+        var root = new System.Windows.Controls.StackPanel();
+        root.Children.Add(new System.Windows.Controls.TextBlock
+        {
+            Text = "CREDENTIALS IN SETTINGS",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            Foreground = accentBrush,
+            Margin = new Thickness(0, 0, 0, 6)
+        });
+        root.Children.Add(new System.Windows.Controls.TextBlock
+        {
+            Text = "Your current configuration contains stored credentials:",
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = textBrush,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8)
+        });
+        root.Children.Add(new System.Windows.Controls.TextBlock
+        {
+            Text = string.Join("\n", presentSecrets.Select(s => $"•  {s}")),
+            FontSize = 12,
+            Foreground = textBrush,
+            Margin = new Thickness(6, 0, 0, 10)
+        });
+        root.Children.Add(new System.Windows.Controls.TextBlock
+        {
+            Text = "Secrets are encrypted on this PC with Windows DPAPI, but including them in a backup writes them in unencrypted plaintext to the JSON file. Export without secrets unless you specifically need to migrate credentials to another machine.",
+            FontSize = 12,
+            Foreground = mutedBrush,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 16)
+        });
+
+        var actions = new System.Windows.Controls.StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+        };
+
+        var cancelBtn = new System.Windows.Controls.Button
+        {
+            Content = "Cancel",
+            IsCancel = true,
+            Background = raisedBrush,
+            BorderBrush = borderBrush,
+            Foreground = textBrush,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        cancelBtn.Click += (_, _) =>
+        {
+            choice = BackupExportChoice.Cancel;
+            dialog.DialogResult = false;
+        };
+
+        var includeBtn = new System.Windows.Controls.Button
+        {
+            Content = "Include Plaintext Secrets",
+            Background = dangerBgBrush,
+            BorderBrush = dangerBrush,
+            Foreground = dangerBrush,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        includeBtn.Click += (_, _) =>
+        {
+            choice = BackupExportChoice.IncludeSecrets;
+            dialog.DialogResult = true;
+        };
+
+        var stripBtn = new System.Windows.Controls.Button
+        {
+            Content = "Export Without Secrets (Recommended)",
+            IsDefault = true,
+            Background = accentBrush,
+            BorderBrush = accentBrush,
+            Foreground = bgBrush
+        };
+        stripBtn.Click += (_, _) =>
+        {
+            choice = BackupExportChoice.StripSecrets;
+            dialog.DialogResult = true;
+        };
+
+        actions.Children.Add(cancelBtn);
+        actions.Children.Add(includeBtn);
+        actions.Children.Add(stripBtn);
+        root.Children.Add(actions);
+
+        card.Child = root;
+        dialog.Content = card;
+        dialog.ShowDialog();
+        return choice;
+    }
+
     private void ExportBackup_Click(object sender, RoutedEventArgs e)
     {
+        var hasSecrets = SettingsStore.HasSecrets(_settings);
+        var includeSecrets = false;
+        if (hasSecrets)
+        {
+            var choice = ShowBackupSecretsDialog(_settings);
+            if (choice == BackupExportChoice.Cancel) return;
+            includeSecrets = choice == BackupExportChoice.IncludeSecrets;
+        }
+
         var dlg = new SaveFileDialog
         {
             Title = "Export xPrivacyGuard settings backup",
@@ -794,8 +949,16 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog(this) != true) return;
         try
         {
-            _settingsStore.ExportBackup(dlg.FileName, _settings, _settings.SplitTunnel.CustomExcludedExecutables);
-            StatusText.Text = $"Exported backup to {Path.GetFileName(dlg.FileName)}";
+            _settingsStore.ExportBackup(
+                dlg.FileName,
+                _settings,
+                _settings.SplitTunnel.CustomExcludedExecutables,
+                includeSecrets);
+            StatusText.Text = !hasSecrets
+                ? $"Exported backup to {Path.GetFileName(dlg.FileName)}"
+                : includeSecrets
+                    ? $"Exported backup (with plaintext secrets) to {Path.GetFileName(dlg.FileName)}"
+                    : $"Exported backup (secrets stripped) to {Path.GetFileName(dlg.FileName)}";
         }
         catch (Exception ex)
         {
@@ -815,9 +978,23 @@ public partial class MainWindow : Window
         {
             var backup = _settingsStore.ImportBackup(dlg.FileName);
             if (backup is null) return;
+
+            backup.Settings.CloudflareOne ??= new CloudflareOneConfig();
+            if (backup.SecretsExcluded)
+            {
+                if (string.IsNullOrWhiteSpace(backup.Settings.CloudflareOne.AccessToken))
+                    backup.Settings.CloudflareOne.AccessToken = _settings.CloudflareOne.AccessToken;
+                if (string.IsNullOrWhiteSpace(backup.Settings.CloudflareOne.ServiceClientSecret))
+                    backup.Settings.CloudflareOne.ServiceClientSecret = _settings.CloudflareOne.ServiceClientSecret;
+                if (string.IsNullOrWhiteSpace(backup.Settings.XSecurityApiKey))
+                    backup.Settings.XSecurityApiKey = _settings.XSecurityApiKey;
+            }
+
             _settingsStore.Save(backup.Settings);
             LoadAllState();
-            StatusText.Text = "Imported settings backup";
+            StatusText.Text = backup.SecretsExcluded
+                ? "Imported settings backup (existing local credentials preserved)"
+                : "Imported settings backup";
         }
         catch (Exception ex)
         {

@@ -152,6 +152,9 @@ globalThis.chrome = {
     async updateDynamicRules() {}
   },
   webRequest: {
+    onBeforeRequest: { addListener() {} },
+    onBeforeSendHeaders: { addListener() {} },
+    onCompleted: { addListener() {} },
     onErrorOccurred: { addListener() {} }
   },
   permissions: {
@@ -168,7 +171,7 @@ globalThis.FilterEngine = {
   setDebugEnabled: () => {}
 };
 
-const bg = require("../../../desktop/background.js");
+const bg = require("../../background.js");
 
 (async () => {
   // Test GPC enabled: gpc-main-world content script should be registered WITHOUT excludeMatches,
@@ -178,7 +181,7 @@ const bg = require("../../../desktop/background.js");
   assert.ok(enabledRulesets.includes("gpc_rules"), "gpc_rules should be enabled in declarativeNetRequest");
   const gpcScript = registeredScripts.find((s) => s.id === "gpc-main-world");
   assert.ok(gpcScript, "gpc-main-world script should be registered");
-  assert.deepEqual(gpcScript.matches, ["<all_urls>", "file:///*"]);
+  assert.deepEqual(gpcScript.matches, ["<all_urls>"]);
   assert.deepEqual(gpcScript.js, ["gpc.js"]);
   assert.equal(gpcScript.excludeMatches, undefined, "gpc-main-world must NOT have excludeMatches even when sites are excluded");
 

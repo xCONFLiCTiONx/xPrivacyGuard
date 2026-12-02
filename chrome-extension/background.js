@@ -109,7 +109,7 @@ async function syncFilterContentScript(excludedDomains, filterDisabledDomains) {
   ]);
   const config = {
     id: "xPrivacyGuard-filter-content",
-    matches: ["<all_urls>", "file:///*"],
+    matches: ["<all_urls>"],
     js: ["filters/scriptlets.js", "filters/content.js"],
     runAt: "document_start"
   };
@@ -143,7 +143,7 @@ async function doSyncContentScripts() {
 
   const scriptConfig = {
     id: "xPrivacyGuard-inject",
-    matches: ["<all_urls>", "file:///*"],
+    matches: ["<all_urls>"],
     js: ["inject.js"],
     css: ["daily.css"],
     runAt: "document_start",
@@ -176,7 +176,7 @@ async function doSyncContentScripts() {
 
   const extremeScriptConfig = {
     id: "xPrivacyGuard-extreme",
-    matches: ["<all_urls>", "file:///*"],
+    matches: ["<all_urls>"],
     js: ["extreme.js"],
     css: ["extreme.css"],
     runAt: "document_start",
@@ -244,7 +244,7 @@ function syncGpcState(enabled) {
     if (enabled) {
       const gpcScriptConfig = {
         id: scriptId,
-        matches: ['<all_urls>', 'file:///*'],
+        matches: ['<all_urls>'],
         js: ['gpc.js'],
         runAt: 'document_start',
         world: 'MAIN',
