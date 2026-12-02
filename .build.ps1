@@ -18,8 +18,14 @@ $psExe = if ($PSVersionTable.PSEdition -eq "Core") {
     Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 }
 
+$excludedProjects = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@("android-vpn-lite"),
+    [System.StringComparer]::OrdinalIgnoreCase
+)
+
 $buildScripts = @(
     Get-ChildItem -Path $repoRoot -Directory |
+        Where-Object { -not $excludedProjects.Contains($_.Name) } |
         ForEach-Object {
             $candidate = Join-Path $_.FullName ".build.ps1"
             if (Test-Path -LiteralPath $candidate -PathType Leaf) {
@@ -32,7 +38,13 @@ $buildScripts = @(
 
 if ($Only -and $Only.Count -gt 0) {
     $onlySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($name in $Only) { [void]$onlySet.Add($name.Trim()) }
+    foreach ($entry in $Only) {
+        foreach ($name in ($entry -split ",")) {
+            if (-not [string]::IsNullOrWhiteSpace($name)) {
+                [void]$onlySet.Add($name.Trim())
+            }
+        }
+    }
     $buildScripts = @($buildScripts | Where-Object { $onlySet.Contains($_.Directory.Name) })
 }
 
