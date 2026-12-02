@@ -1097,9 +1097,12 @@ registerPeacockDiagnosticsListeners();
 // 1010 "streamingTicket not found").
 const PEACOCK_STOPSTREAM_GUARD_ID_BASE = 990000;
 const PEACOCK_STOPSTREAM_GUARD_ALARM_PREFIX = "xPrivacyGuard-peacock-stopstream-guard:";
-const PEACOCK_STOPSTREAM_GUARD_MAX_MS = 45000;
-const PEACOCK_STOPSTREAM_GUARD_POST_FALLBACK_MS = 3000;
+const PEACOCK_STOPSTREAM_GUARD_MAX_MS = 75000;
+const PEACOCK_STOPSTREAM_GUARD_POST_FALLBACK_MS = 25000;
+const PEACOCK_STOPSTREAM_GUARD_POST_BLOCK_MS = 20000;
 const peacockStopStreamGuardTimers = new Map();
+const peacockStopStreamGuardDeadlines = new Map();
+const peacockStopStreamGuardScheduledAt = new Map();
 let peacockGuardDisabled = false;
 
 function refreshPeacockGuardDisabledState() {
@@ -1132,6 +1135,8 @@ async function disarmPeacockStopStreamGuard(tabId) {
     clearTimeout(existingTimer);
     peacockStopStreamGuardTimers.delete(tabId);
   }
+  peacockStopStreamGuardDeadlines.delete(tabId);
+  peacockStopStreamGuardScheduledAt.delete(tabId);
   if (chrome.alarms && chrome.alarms.clear) {
     chrome.alarms.clear(`${PEACOCK_STOPSTREAM_GUARD_ALARM_PREFIX}${tabId}`).catch(() => {});
   }
@@ -1144,13 +1149,22 @@ async function disarmPeacockStopStreamGuard(tabId) {
   }
 }
 
-function schedulePeacockStopStreamGuardDisarm(tabId, delayMs) {
+function schedulePeacockStopStreamGuardDisarm(tabId, delayMs, { onlyExtend = false } = {}) {
+  const now = Date.now();
+  const deadline = peacockStopStreamGuardDeadlines.get(tabId) || (now + PEACOCK_STOPSTREAM_GUARD_MAX_MS);
+  const clampedTarget = Math.min(deadline, now + Math.max(0, delayMs));
+  const currentTarget = peacockStopStreamGuardScheduledAt.get(tabId) || 0;
+  if (onlyExtend && currentTarget >= clampedTarget) {
+    return;
+  }
+  const effectiveDelay = Math.max(0, clampedTarget - now);
   const existingTimer = peacockStopStreamGuardTimers.get(tabId);
   if (existingTimer) clearTimeout(existingTimer);
   const timer = setTimeout(() => {
     disarmPeacockStopStreamGuard(tabId).catch(() => {});
-  }, delayMs);
+  }, effectiveDelay);
   peacockStopStreamGuardTimers.set(tabId, timer);
+  peacockStopStreamGuardScheduledAt.set(tabId, clampedTarget);
 }
 
 async function armPeacockStopStreamGuard(tabId) {
@@ -1174,10 +1188,11 @@ async function armPeacockStopStreamGuard(tabId) {
         }
       ]
     });
+    peacockStopStreamGuardDeadlines.set(tabId, Date.now() + PEACOCK_STOPSTREAM_GUARD_MAX_MS);
     schedulePeacockStopStreamGuardDisarm(tabId, PEACOCK_STOPSTREAM_GUARD_MAX_MS);
     if (chrome.alarms && chrome.alarms.create) {
       chrome.alarms.create(`${PEACOCK_STOPSTREAM_GUARD_ALARM_PREFIX}${tabId}`, {
-        delayInMinutes: 1
+        delayInMinutes: 1.5
       });
     }
   } catch (err) {
@@ -1218,6 +1233,29 @@ function registerPeacockStopStreamGuardListeners() {
           "https://*.pck.netskrt.net/pub/global/*/master_cmaf.mpd*"
         ]
       }
+    );
+  }
+  if (chrome.webRequest.onErrorOccurred) {
+    // Peacock retries premature stopStream calls multiple times (~3s apart) after
+    // /intpsfvod/ + /dai/ ad-manifest failover. Extend the quiet window whenever a
+    // retry is blocked (up to the hard deadline) so later retries cannot slip through
+    // and delete the streamingTicket before the 10-minute heartbeat.
+    chrome.webRequest.onErrorOccurred.addListener(
+      (details) => {
+        if (
+          details
+          && details.method === "PUT"
+          && details.error === "net::ERR_BLOCKED_BY_CLIENT"
+          && typeof details.tabId === "number"
+          && details.tabId > 0
+          && peacockStopStreamGuardTimers.has(details.tabId)
+        ) {
+          schedulePeacockStopStreamGuardDisarm(details.tabId, PEACOCK_STOPSTREAM_GUARD_POST_BLOCK_MS, {
+            onlyExtend: true
+          });
+        }
+      },
+      { urls: ["https://play.ovp.peacocktv.com/concurrency/streams/*"] }
     );
   }
   if (chrome.tabs && chrome.tabs.onRemoved) {
