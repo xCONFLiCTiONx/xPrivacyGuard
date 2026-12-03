@@ -1311,6 +1311,37 @@ function registerWebRequestBlockListener() {
 
 registerWebRequestBlockListener();
 
+// SiteTunnel companion integration: atomically replaces a single managed proxy IP in excludedDomains
+// and removes any previous SiteTunnel IP on switch or disconnect so stale IPs never accumulate.
+if (chrome.runtime && chrome.runtime.onMessageExternal) {
+  chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+    if (!message || message.type !== "SITETUNNEL_SET_MANAGED_BYPASS_IP") return false;
+    (async () => {
+      try {
+        const rawIp = typeof message.ip === "string" ? message.ip.trim() : "";
+        const validIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(rawIp) ? rawIp : "";
+        const data = await chrome.storage.local.get(["excludedDomains", "siteTunnelManagedIp"]);
+        const prevIp = typeof data.siteTunnelManagedIp === "string" ? data.siteTunnelManagedIp.trim() : "";
+        let list = normalizeExcludedDomains(data.excludedDomains || []);
+        if (prevIp) {
+          list = list.filter((d) => d !== prevIp);
+        }
+        if (validIpv4 && !list.includes(validIpv4)) {
+          list.push(validIpv4);
+        }
+        await chrome.storage.local.set({
+          excludedDomains: list,
+          siteTunnelManagedIp: validIpv4 || null
+        });
+        sendResponse({ ok: true, ip: validIpv4 || null });
+      } catch (err) {
+        sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    })();
+    return true;
+  });
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     initBadgeAppearance,

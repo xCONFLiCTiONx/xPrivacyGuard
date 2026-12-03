@@ -25,6 +25,9 @@ public sealed class VpnEngineService : IAsyncDisposable
     private readonly ZeroTrustDnsResolver _dnsResolver = new();
     private readonly WfpFirewallService _wfp = new();
     private readonly SystemConnectivityMonitor _connectivityMonitor = new();
+    private readonly SiteTunnelBypassServer _siteTunnelBypassServer;
+    private string? _managedSiteTunnelBypassIp;
+    private readonly object _siteTunnelLock = new();
 
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly SemaphoreSlim _privateDnsConcurrency = new(8, 8);
@@ -70,6 +73,37 @@ public sealed class VpnEngineService : IAsyncDisposable
         _connectivityMonitor.SystemSuspending += OnSystemSuspending;
         _connectivityMonitor.SystemResumed += OnSystemResumed;
         _connectivityMonitor.NetworkChanged += OnNetworkChanged;
+        _siteTunnelBypassServer = new SiteTunnelBypassServer(
+            SetManagedSiteTunnelBypassIp,
+            () => (_status == TunnelStatus.Connected, _managedSiteTunnelBypassIp));
+        _siteTunnelBypassServer.Start();
+    }
+
+    public string? SetManagedSiteTunnelBypassIp(string? ipv4)
+    {
+        string? cleanIp = null;
+        if (!string.IsNullOrWhiteSpace(ipv4) &&
+            IPAddress.TryParse(ipv4.Trim(), out var ip) &&
+            ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            cleanIp = ip.ToString();
+        }
+
+        lock (_siteTunnelLock)
+        {
+            var prev = _managedSiteTunnelBypassIp;
+            _managedSiteTunnelBypassIp = cleanIp;
+            _wintun?.SetManagedSiteTunnelBypassIp(cleanIp);
+            _wfp.SetManagedSiteTunnelBypassIpv4(cleanIp);
+
+            if (!string.Equals(prev, cleanIp, StringComparison.Ordinal))
+            {
+                VpnLogger.Info("SITETUNNEL", cleanIp is not null
+                    ? $"Active proxy bypass updated: {prev ?? "none"} -> {cleanIp}/32"
+                    : $"Active proxy bypass cleared (was {prev ?? "none"})");
+            }
+            return _managedSiteTunnelBypassIp;
+        }
     }
 
     public VpnRuntimeSnapshot Snapshot => new(
@@ -169,6 +203,17 @@ public sealed class VpnEngineService : IAsyncDisposable
             settings.LanBypassEnabled,
             excludedExes);
         VpnLogger.Info("WFP", $"Applied active tunnel policy (luid=0x{_wintun.InterfaceLuid:X}, killSwitch={settings.KillSwitchEnabled})");
+
+        // Re-apply any active SiteTunnel managed bypass IP after tunnel & WFP come up
+        lock (_siteTunnelLock)
+        {
+            if (!string.IsNullOrEmpty(_managedSiteTunnelBypassIp))
+            {
+                _wintun.SetManagedSiteTunnelBypassIp(_managedSiteTunnelBypassIp);
+                _wfp.SetManagedSiteTunnelBypassIpv4(_managedSiteTunnelBypassIp);
+                VpnLogger.Info("SITETUNNEL", $"Re-applied active proxy bypass {_managedSiteTunnelBypassIp}/32");
+            }
+        }
 
         _activePeer = session.Peer;
         _assignedIpv4 = session.Ipv4;
@@ -652,6 +697,7 @@ public sealed class VpnEngineService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _siteTunnelBypassServer.Dispose();
         _connectivityMonitor.Dispose();
         await DisconnectAsync().ConfigureAwait(false);
         _wfp.Dispose();

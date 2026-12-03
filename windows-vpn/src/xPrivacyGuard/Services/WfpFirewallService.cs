@@ -21,6 +21,8 @@ public sealed class WfpFirewallService : IDisposable
     private int _disposed;
     private readonly object _engineLock = new();
     private readonly ConcurrentDictionary<string, byte> _permittedRemoteIps = new();
+    private ulong _siteTunnelFilterId;
+    private string? _siteTunnelBypassIp;
 
     public bool IsActive => _engine != 0 && Volatile.Read(ref _disposed) == 0;
 
@@ -158,6 +160,52 @@ public sealed class WfpFirewallService : IDisposable
         }
     }
 
+    public void SetManagedSiteTunnelBypassIpv4(string? ipv4)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        string? cleanIp = null;
+        uint hostOrder = 0;
+        if (!string.IsNullOrWhiteSpace(ipv4) &&
+            IPAddress.TryParse(ipv4.Trim(), out var ip) &&
+            ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            cleanIp = ip.ToString();
+            var bytes = ip.GetAddressBytes();
+            hostOrder = ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | bytes[3];
+        }
+
+        lock (_engineLock)
+        {
+            if (string.Equals(_siteTunnelBypassIp, cleanIp, StringComparison.Ordinal))
+            {
+                if (cleanIp is null || _siteTunnelFilterId != 0) return;
+            }
+
+            if (_engine != 0 && _siteTunnelFilterId != 0)
+            {
+                try { WfpNative.FwpmFilterDeleteById0(_engine, _siteTunnelFilterId); } catch { }
+                _siteTunnelFilterId = 0;
+            }
+
+            _siteTunnelBypassIp = cleanIp;
+
+            if (_engine != 0 && cleanIp is not null)
+            {
+                try
+                {
+                    _siteTunnelFilterId = AddSubnetV4FilterReturningId(
+                        $"xPrivacyGuard SiteTunnel {cleanIp}",
+                        hostOrder,
+                        0xFFFFFFFFu,
+                        WfpNative.FwpActionPermit,
+                        weight: 12);
+                }
+                catch { /* Best-effort managed bypass permit. */ }
+            }
+        }
+    }
+
     public void ClearPolicy()
     {
         lock (_engineLock)
@@ -170,6 +218,7 @@ public sealed class WfpFirewallService : IDisposable
     private void ClearPolicyInternal()
     {
         var handle = Interlocked.Exchange(ref _engine, 0);
+        _siteTunnelFilterId = 0;
         if (handle != 0)
         {
             try { WfpNative.FwpmEngineClose0(handle); } catch { }
@@ -232,6 +281,11 @@ public sealed class WfpFirewallService : IDisposable
 
     private void AddSubnetV4Filter(string name, uint addr, uint mask, uint action, byte weight)
     {
+        _ = AddSubnetV4FilterReturningId(name, addr, mask, action, weight);
+    }
+
+    private ulong AddSubnetV4FilterReturningId(string name, uint addr, uint mask, uint action, byte weight)
+    {
         var addrMaskPtr = Marshal.AllocHGlobal(Marshal.SizeOf<WfpNative.FwpV4AddrAndMask>());
         try
         {
@@ -246,7 +300,7 @@ public sealed class WfpFirewallService : IDisposable
                     V4AddrMaskPtr = addrMaskPtr
                 }
             };
-            AddFilterWithConditions(name, WfpNative.FwpmLayerAleAuthConnectV4, action, weight, [cond]);
+            return AddFilterWithConditionsReturningId(name, WfpNative.FwpmLayerAleAuthConnectV4, action, weight, [cond]);
         }
         finally
         {
@@ -314,6 +368,11 @@ public sealed class WfpFirewallService : IDisposable
 
     private void AddFilterWithConditions(string name, Guid layer, uint action, byte weight, WfpNative.FwpmFilterCondition0[] conditions)
     {
+        _ = AddFilterWithConditionsReturningId(name, layer, action, weight, conditions);
+    }
+
+    private ulong AddFilterWithConditionsReturningId(string name, Guid layer, uint action, byte weight, WfpNative.FwpmFilterCondition0[] conditions)
+    {
         var condPtr = nint.Zero;
         if (conditions.Length > 0)
         {
@@ -336,8 +395,9 @@ public sealed class WfpFirewallService : IDisposable
                 FilterCondition = condPtr,
                 Action = new WfpNative.FwpmAction0 { Type = action }
             };
-            var rc = WfpNative.FwpmFilterAdd0(_engine, ref filter, 0, out _);
+            var rc = WfpNative.FwpmFilterAdd0(_engine, ref filter, 0, out var filterId);
             if (rc != 0) throw new InvalidOperationException($"FwpmFilterAdd0('{name}') failed (0x{rc:X8}).");
+            return filterId;
         }
         finally
         {

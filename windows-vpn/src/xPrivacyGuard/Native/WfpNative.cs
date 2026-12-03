@@ -168,6 +168,9 @@ internal static class WfpNative
     [DllImport(FwpLib)]
     public static extern uint FwpmFilterAdd0(nint engineHandle, ref FwpmFilter0 filter, nint sd, out ulong id);
 
+    [DllImport(FwpLib)]
+    public static extern uint FwpmFilterDeleteById0(nint engineHandle, ulong id);
+
     [DllImport(FwpLib, CharSet = CharSet.Unicode)]
     public static extern uint FwpmGetAppIdFromFileName0(string fileName, out nint appId);
 

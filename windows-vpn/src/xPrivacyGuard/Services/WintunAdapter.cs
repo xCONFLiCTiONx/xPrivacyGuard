@@ -20,6 +20,8 @@ public sealed class WintunAdapter : IDisposable
     private int _disposed;
     private readonly List<string> _addedRouteCommands = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _dynamicBypassIps = new();
+    private string? _managedSiteTunnelIp;
+    private string? _managedSiteTunnelDeleteCmd;
     private readonly object _routeLock = new();
 
     public ulong InterfaceLuid { get; private set; }
@@ -287,6 +289,44 @@ public sealed class WintunAdapter : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Atomically replaces the single managed SiteTunnel proxy bypass route (/32 via physical gateway),
+    /// always deleting any previous SiteTunnel route so old proxy IPs never accumulate.
+    /// </summary>
+    public void SetManagedSiteTunnelBypassIp(string? ipv4)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        string? cleanIp = null;
+        if (!string.IsNullOrWhiteSpace(ipv4) &&
+            IPAddress.TryParse(ipv4.Trim(), out var ip) &&
+            ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            cleanIp = ip.ToString();
+        }
+
+        lock (_routeLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            if (string.Equals(_managedSiteTunnelIp, cleanIp, StringComparison.Ordinal)) return;
+
+            if (!string.IsNullOrEmpty(_managedSiteTunnelDeleteCmd))
+            {
+                RunNetsh(_managedSiteTunnelDeleteCmd);
+                _managedSiteTunnelDeleteCmd = null;
+                _managedSiteTunnelIp = null;
+            }
+
+            if (cleanIp is not null && !string.IsNullOrEmpty(PhysicalGateway) && PhysicalInterfaceIndex > 0)
+            {
+                var prefix = $"{cleanIp}/32";
+                RunNetsh($"interface ipv4 add route {prefix} interface={PhysicalInterfaceIndex} nexthop={PhysicalGateway} metric=5 store=active");
+                _managedSiteTunnelDeleteCmd = $"interface ipv4 delete route {prefix} interface={PhysicalInterfaceIndex} nexthop={PhysicalGateway} store=active";
+                _managedSiteTunnelIp = cleanIp;
+            }
+        }
+    }
+
     private void AddRouteV4(string prefix, string nextHop, int ifIndex, int metric)
     {
         RunNetsh($"interface ipv4 add route {prefix} interface={ifIndex} nexthop={nextHop} metric={metric} store=active");
@@ -354,6 +394,12 @@ public sealed class WintunAdapter : IDisposable
         {
             deleteCmds = [.. _addedRouteCommands];
             _addedRouteCommands.Clear();
+            if (!string.IsNullOrEmpty(_managedSiteTunnelDeleteCmd))
+            {
+                deleteCmds.Add(_managedSiteTunnelDeleteCmd);
+                _managedSiteTunnelDeleteCmd = null;
+                _managedSiteTunnelIp = null;
+            }
         }
         foreach (var deleteCmd in deleteCmds)
             RunNetsh(deleteCmd);
