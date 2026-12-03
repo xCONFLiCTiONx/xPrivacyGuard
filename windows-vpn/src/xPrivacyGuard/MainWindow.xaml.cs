@@ -61,6 +61,8 @@ public partial class MainWindow : Window
         BrandIconImage.Source = AppBrandDisconnectedPng;
         _vpnEngine = new VpnEngineService(_settingsStore);
         _vpnEngine.StateChanged += OnVpnStateChanged;
+        _vpnEngine.ProxyBypassIpChanged += ip =>
+            Dispatcher.BeginInvoke(() => UpdateProxyBypassStatusUi(_settings.SplitTunnel.BypassProxyTraffic, ip));
         _vpnEngine.TrafficLogged += OnTrafficLogged;
         _vpnEngine.IdentityEnrolled += OnIdentityEnrolled;
 
@@ -182,6 +184,8 @@ public partial class MainWindow : Window
         SplitTubiCheck.IsChecked = split.BypassTubi;
         SplitPhoneLinkCheck.IsChecked = split.BypassPhoneLink;
         SplitGamingCheck.IsChecked = split.BypassGamingClients;
+        SplitProxyTrafficCheck.IsChecked = split.BypassProxyTraffic;
+        UpdateProxyBypassStatusUi(split.BypassProxyTraffic, _vpnEngine.ActiveProxyBypassIp);
         SplitDomainsBox.Text = string.Join(Environment.NewLine, split.CustomExcludedDomains);
         RefreshSplitAppsList();
 
@@ -454,9 +458,28 @@ public partial class MainWindow : Window
         split.BypassTubi = SplitTubiCheck.IsChecked == true;
         split.BypassPhoneLink = SplitPhoneLinkCheck.IsChecked == true;
         split.BypassGamingClients = SplitGamingCheck.IsChecked == true;
+        split.BypassProxyTraffic = SplitProxyTrafficCheck.IsChecked == true;
+        _vpnEngine.SetProxyBypassEnabled(split.BypassProxyTraffic);
+        UpdateProxyBypassStatusUi(split.BypassProxyTraffic, _vpnEngine.ActiveProxyBypassIp);
         split.InvalidateCache();
         SaveSettingsSilent();
-        StatusText.Text = "Updated split-tunnel presets (reconnect to refresh WFP rules)";
+        StatusText.Text = "Updated split-tunnel presets (proxy bypass applies live)";
+    }
+
+    private void UpdateProxyBypassStatusUi(bool enabled, string? activeIp)
+    {
+        if (!enabled)
+        {
+            ProxyBypassStatusText.Text = "Proxy traffic bypass: Disabled (all proxy connections route through Cloudflare)";
+        }
+        else if (!string.IsNullOrWhiteSpace(activeIp))
+        {
+            ProxyBypassStatusText.Text = $"Active proxy bypass: {activeIp}/32 (auto-managed by SiteTunnel)";
+        }
+        else
+        {
+            ProxyBypassStatusText.Text = "Proxy traffic bypass: Ready (no active proxy IP excluded)";
+        }
     }
 
     private void SaveSplitDomains_Click(object sender, RoutedEventArgs e)

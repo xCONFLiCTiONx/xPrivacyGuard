@@ -458,8 +458,10 @@
               <TextBlock Text="GAMING &amp; SYSTEM PRESETS (BYPASSED BY DEFAULT)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource Accent}" Margin="0,0,0,8"/>
               <WrapPanel Margin="0,0,0,12">
                 <CheckBox x:Name="SplitGamingCheck" Content="Gaming Clients (Steam / Proton, Epic, Ubisoft Connect, Origin / EA, GOG Galaxy, Xbox App, Battle.net, Riot)" Margin="0,0,16,8" Checked="SplitPreset_Changed" Unchecked="SplitPreset_Changed"/>
-                <CheckBox x:Name="SplitPhoneLinkCheck" Content="Windows Phone Link (Wi-Fi / Data / Bluetooth)" Margin="0,0,0,8" Checked="SplitPreset_Changed" Unchecked="SplitPreset_Changed"/>
+                <CheckBox x:Name="SplitPhoneLinkCheck" Content="Windows Phone Link (Wi-Fi / Data / Bluetooth)" Margin="0,0,16,8" Checked="SplitPreset_Changed" Unchecked="SplitPreset_Changed"/>
+                <CheckBox x:Name="SplitProxyTrafficCheck" Content="Bypass Proxy Traffic (SiteTunnel — auto-excludes only the active proxy IP)" Margin="0,0,0,8" Checked="SplitPreset_Changed" Unchecked="SplitPreset_Changed"/>
               </WrapPanel>
+              <TextBlock x:Name="ProxyBypassStatusText" Text="Active proxy bypass: None" FontSize="11" Foreground="{StaticResource MutedText}" Margin="0,-6,0,12"/>
 
               <Grid>
                 <Grid.ColumnDefinitions>

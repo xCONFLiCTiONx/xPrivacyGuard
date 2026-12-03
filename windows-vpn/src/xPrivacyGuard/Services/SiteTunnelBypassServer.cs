@@ -17,7 +17,8 @@ public sealed class SiteTunnelBypassServer : IDisposable
 
     private readonly Func<string?, string?> _setBypassIp;
     private readonly Func<(bool VpnConnected, string? BypassIp)> _getStatus;
-    private readonly CancellationTokenSource _cts = new();
+    private readonly object _stateLock = new();
+    private CancellationTokenSource? _runCts;
     private HttpListener? _listener;
     private Task? _listenTask;
     private int _disposed;
@@ -35,21 +36,51 @@ public sealed class SiteTunnelBypassServer : IDisposable
         _getStatus = getStatus;
     }
 
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_stateLock) return _listener is { IsListening: true };
+        }
+    }
+
     public void Start()
     {
-        if (_listenTask is not null) return;
-        try
+        lock (_stateLock)
         {
-            var listener = new HttpListener();
-            listener.Prefixes.Add(Prefix);
-            listener.Start();
-            _listener = listener;
-            _listenTask = Task.Run(() => ListenLoopAsync(listener, _cts.Token));
-            VpnLogger.Info("SITETUNNEL", $"Bypass sync endpoint listening at {Prefix}");
+            if (Volatile.Read(ref _disposed) != 0) return;
+            if (_listener is { IsListening: true }) return;
+            try
+            {
+                var cts = new CancellationTokenSource();
+                var listener = new HttpListener();
+                listener.Prefixes.Add(Prefix);
+                listener.Start();
+                _runCts = cts;
+                _listener = listener;
+                _listenTask = Task.Run(() => ListenLoopAsync(listener, cts.Token));
+                VpnLogger.Info("SITETUNNEL", $"Proxy bypass sync enabled at {Prefix}");
+            }
+            catch (Exception ex)
+            {
+                VpnLogger.Warn("SITETUNNEL", $"Could not start proxy bypass server: {ex.Message}");
+            }
         }
-        catch (Exception ex)
+    }
+
+    public void Stop()
+    {
+        lock (_stateLock)
         {
-            VpnLogger.Warn("SITETUNNEL", $"Could not start SiteTunnel bypass server: {ex.Message}");
+            if (_listener is null && _runCts is null) return;
+            try { _runCts?.Cancel(); } catch { }
+            try { _listener?.Stop(); } catch { }
+            try { _listener?.Close(); } catch { }
+            try { _runCts?.Dispose(); } catch { }
+            _runCts = null;
+            _listener = null;
+            _listenTask = null;
+            VpnLogger.Info("SITETUNNEL", "Proxy bypass sync stopped (disabled by setting)");
         }
     }
 
@@ -174,9 +205,6 @@ public sealed class SiteTunnelBypassServer : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        try { _cts.Cancel(); } catch { }
-        try { _listener?.Stop(); } catch { }
-        try { _listener?.Close(); } catch { }
-        _cts.Dispose();
+        Stop();
     }
 }

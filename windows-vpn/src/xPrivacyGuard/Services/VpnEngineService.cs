@@ -66,6 +66,15 @@ public sealed class VpnEngineService : IAsyncDisposable
     public event Action<VpnRuntimeSnapshot>? StateChanged;
     public event Action<TrafficLogEntry>? TrafficLogged;
     public event Action<AetherIdentitySummary>? IdentityEnrolled;
+    public event Action<string?>? ProxyBypassIpChanged;
+
+    public string? ActiveProxyBypassIp
+    {
+        get
+        {
+            lock (_siteTunnelLock) return _managedSiteTunnelBypassIp;
+        }
+    }
 
     public VpnEngineService(SettingsStore settingsStore)
     {
@@ -76,7 +85,23 @@ public sealed class VpnEngineService : IAsyncDisposable
         _siteTunnelBypassServer = new SiteTunnelBypassServer(
             SetManagedSiteTunnelBypassIp,
             () => (_status == TunnelStatus.Connected, _managedSiteTunnelBypassIp));
-        _siteTunnelBypassServer.Start();
+        if (_settingsStore.Load().SplitTunnel.BypassProxyTraffic)
+        {
+            _siteTunnelBypassServer.Start();
+        }
+    }
+
+    public void SetProxyBypassEnabled(bool enabled)
+    {
+        if (enabled)
+        {
+            _siteTunnelBypassServer.Start();
+        }
+        else
+        {
+            _siteTunnelBypassServer.Stop();
+            SetManagedSiteTunnelBypassIp(null);
+        }
     }
 
     public string? SetManagedSiteTunnelBypassIp(string? ipv4)
@@ -89,6 +114,7 @@ public sealed class VpnEngineService : IAsyncDisposable
             cleanIp = ip.ToString();
         }
 
+        bool changed;
         lock (_siteTunnelLock)
         {
             var prev = _managedSiteTunnelBypassIp;
@@ -96,14 +122,20 @@ public sealed class VpnEngineService : IAsyncDisposable
             _wintun?.SetManagedSiteTunnelBypassIp(cleanIp);
             _wfp.SetManagedSiteTunnelBypassIpv4(cleanIp);
 
-            if (!string.Equals(prev, cleanIp, StringComparison.Ordinal))
+            changed = !string.Equals(prev, cleanIp, StringComparison.Ordinal);
+            if (changed)
             {
                 VpnLogger.Info("SITETUNNEL", cleanIp is not null
                     ? $"Active proxy bypass updated: {prev ?? "none"} -> {cleanIp}/32"
                     : $"Active proxy bypass cleared (was {prev ?? "none"})");
             }
-            return _managedSiteTunnelBypassIp;
         }
+
+        if (changed)
+        {
+            ProxyBypassIpChanged?.Invoke(cleanIp);
+        }
+        return cleanIp;
     }
 
     public VpnRuntimeSnapshot Snapshot => new(

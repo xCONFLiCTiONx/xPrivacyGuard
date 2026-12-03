@@ -186,6 +186,7 @@ public sealed class SplitTunnelConfig
     public bool BypassTubi { get; set; } = true;
     public bool BypassGamingClients { get; set; } = true;
     public bool BypassPhoneLink { get; set; } = true;
+    public bool BypassProxyTraffic { get; set; } = true;
     public List<string> CustomExcludedDomains { get; set; } = [];
     public List<string> CustomExcludedExecutables { get; set; } = [];
 
