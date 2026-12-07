@@ -279,7 +279,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             StatusText.Text = ex.Message;
-            MessageBox.Show(this, ex.Message, "xPrivacyGuard — Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkMessageBox.Show(this, ex.Message, "xPrivacyGuard — Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -564,7 +564,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Could not scan folder:\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
+            DarkMessageBox.Show(this, $"Could not scan folder:\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -779,7 +779,7 @@ public partial class MainWindow : Window
             ? $"{res.Message}" + (res.PostureScore.HasValue ? $" (Score: {res.PostureScore})" : "")
             : res.Message;
         if (!res.Ok)
-            MessageBox.Show(this, res.Message, "xSecurity Sync", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkMessageBox.Show(this, res.Message, "xSecurity Sync", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private void SettingToggle_Changed(object sender, RoutedEventArgs e)
@@ -801,7 +801,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            MessageBox.Show(this, $"Could not update Windows startup.\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
+            DarkMessageBox.Show(this, $"Could not update Windows startup.\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
             StartWithWindowsCheck.IsChecked = _startupManager.IsEnabled();
         }
     }
@@ -985,7 +985,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Backup export failed:\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
+            DarkMessageBox.Show(this, $"Backup export failed:\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -1021,7 +1021,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Backup import failed:\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
+            DarkMessageBox.Show(this, $"Backup import failed:\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 

@@ -64,7 +64,7 @@ public partial class App : System.Windows.Application
                 }
                 catch
                 {
-                    MessageBox.Show(
+                    DarkMessageBox.Show(
                         "xPrivacyGuard requires Administrator privileges to manage the Wintun adapter and Windows Filtering Platform (WFP).",
                         "xPrivacyGuard — Administrator Required",
                         MessageBoxButton.OK,
