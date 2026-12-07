@@ -680,14 +680,15 @@ public sealed class VpnEngineService : IAsyncDisposable
                 if (outboundStart != 0)
                 {
                     var stalledMs = Environment.TickCount64 - outboundStart;
-                    if (stalledMs >= 10_000 && Interlocked.Exchange(ref _migrationAttemptedForStall, 1) == 0)
+                    var isHttp2 = string.Equals(_carrier, "H2", StringComparison.OrdinalIgnoreCase);
+                    if (!isHttp2 && stalledMs >= 15_000 && Interlocked.Exchange(ref _migrationAttemptedForStall, 1) == 0)
                     {
                         VpnLogger.Warn("PUMP", $"No inbound traffic for {stalledMs}ms while sending outbound; requesting QUIC migration");
                         transport.RequestMigration();
                     }
-                    else if (stalledMs >= 16_000)
+                    else if (stalledMs >= (isHttp2 ? 30_000 : 28_000))
                     {
-                        VpnLogger.Warn("PUMP", $"No inbound traffic for {stalledMs}ms after migration attempt; forcing reconnect");
+                        VpnLogger.Warn("PUMP", $"No inbound traffic for {stalledMs}ms; forcing reconnect");
                         _recoveryReason = "Tunnel unresponsive";
                         _recoveryRequested = true;
                         break;
