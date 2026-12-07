@@ -23,7 +23,10 @@ const sampleStorageData = {
   customFilterRules: [{ id: "r1", rule: "||ads.test^", enabled: true }],
   filterUpdateHours: 48,
   disableFilterStats: false,
-  filterDebug: true
+  filterDebug: true,
+  hiddenElements: {
+    "example.com": [".promo-banner {\n    display: none !important;\n}"]
+  }
 };
 
 const payload = buildSettingsExportPayload(sampleStorageData);
@@ -40,6 +43,9 @@ assert.equal(payload.settings.filterDebug, true);
 assert.equal(payload.settings.disableFilterStats, false);
 assert.equal(payload.settings.filterLists.length, 1);
 assert.equal(payload.settings.customFilterRules.length, 1);
+assert.deepEqual(payload.settings.hiddenElements, {
+  "example.com": [".promo-banner {\n    display: none !important;\n}"]
+});
 
 // Test parseAndValidateImportSettings with nested format
 const importedNested = parseAndValidateImportSettings(payload);
@@ -48,6 +54,22 @@ assert.equal(importedNested.enableGPC, true);
 assert.deepEqual(importedNested.excludedDomains, ["excluded.com"]);
 assert.deepEqual(importedNested.mutedSites, ["noisy.com"]);
 assert.deepEqual(importedNested.allowCopyPasteDomains, ["locked-docs.example"]);
+assert.deepEqual(importedNested.hiddenElements, {
+  "example.com": [".promo-banner {\n    display: none !important;\n}"]
+});
+
+// Test standalone legacy Element-Hider JSON import
+const legacyElementHider = {
+  "news.example.com": ["#paywall {\n    display: none !important;\n}"],
+  "www.blog.example.org": [".sidebar { display: none !important; }"]
+};
+const importedElementHider = parseAndValidateImportSettings(legacyElementHider);
+assert.deepEqual(importedElementHider, {
+  hiddenElements: {
+    "news.example.com": ["#paywall {\n    display: none !important;\n}"],
+    "blog.example.org": [".sidebar { display: none !important; }"]
+  }
+});
 
 // Test parseAndValidateImportSettings with flat format and domain cleaning
 const flatPayload = {

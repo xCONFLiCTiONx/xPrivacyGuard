@@ -782,7 +782,8 @@ if (typeof document !== "undefined") {
         "cookieManagerSetup",
         "cookieDeleteOnTabClose",
         "cookieDeleteOnChromeClose",
-        "cookieWhitelist"
+        "cookieWhitelist",
+        "hiddenElements"
       ]);
       const payload = buildSettingsExportPayload(data, {
         mode: modeSelect ? modeSelect.value : "daily",
@@ -792,7 +793,8 @@ if (typeof document !== "undefined") {
         filterLists,
         customFilterRules: customRules,
         filterUpdateHours: document.getElementById("filter-update-hours")?.value,
-        cookieManager: cookieManagerState
+        cookieManager: cookieManagerState,
+        hiddenElements: ehHiddenElements
       });
       const jsonStr = JSON.stringify(payload, null, 2);
       const blob = new Blob([jsonStr], { type: "application/json;charset=utf-8" });
@@ -828,7 +830,8 @@ if (typeof document !== "undefined") {
         "cookieManagerSetup",
         "cookieDeleteOnTabClose",
         "cookieDeleteOnChromeClose",
-        "cookieWhitelist"
+        "cookieWhitelist",
+        "hiddenElements"
       ]);
       const payload = buildSettingsExportPayload(data, {
         mode: modeSelect ? modeSelect.value : "daily",
@@ -838,7 +841,8 @@ if (typeof document !== "undefined") {
         filterLists,
         customFilterRules: customRules,
         filterUpdateHours: document.getElementById("filter-update-hours")?.value,
-        cookieManager: cookieManagerState
+        cookieManager: cookieManagerState,
+        hiddenElements: ehHiddenElements
       });
       const jsonStr = JSON.stringify(payload, null, 2);
       try {
@@ -880,10 +884,13 @@ if (typeof document !== "undefined") {
       await chrome.runtime.sendMessage({ action: "syncContentScripts" });
       await chrome.runtime.sendMessage({ action: "syncMutedSites" });
       const isCookieOnly = Object.keys(toSet).every((k) => k.startsWith("cookie"));
+      const isElementHiderOnly = Object.keys(toSet).length === 1 && toSet.hiddenElements;
       showSavedBanner(
         isCookieOnly
           ? `Imported ${toSet.cookieWhitelist ? toSet.cookieWhitelist.length : 0} Cookie Manager whitelist domains!`
-          : "Settings imported successfully!"
+          : isElementHiderOnly
+            ? `Imported Element Hider rules for ${Object.keys(toSet.hiddenElements).length} domains!`
+            : "Settings imported successfully!"
       );
     } catch (err) {
       console.error("xPrivacyGuard: Could not import settings:", err);
@@ -1293,7 +1300,335 @@ if (typeof document !== "undefined") {
     });
   }
 
-  loadSettings().then(() => refreshDiagnostics()).catch((error) => {
+  // Element Hider Manager
+  const ehDomainSelect = document.getElementById("eh-domain-select");
+  const ehCustomDomainInput = document.getElementById("eh-custom-domain-input");
+  const ehSelectorInput = document.getElementById("eh-selector-input");
+  const ehSaveRuleBtn = document.getElementById("eh-save-rule-btn");
+  const ehCancelEditBtn = document.getElementById("eh-cancel-edit-btn");
+  const ehEditorModeLabel = document.getElementById("eh-editor-mode-label");
+  const ehRulesContainer = document.getElementById("eh-rules-container");
+  const ehExportBtn = document.getElementById("eh-export-btn");
+  const ehImportBtn = document.getElementById("eh-import-btn");
+  const ehImportFile = document.getElementById("eh-import-file");
+  const ehTabBadge = document.getElementById("eh-tab-badge");
+
+  let ehHiddenElements = {};
+  let ehEditingDomain = null;
+  let ehEditingIndex = null;
+
+  function resetEhEditorState(clearText = true) {
+    ehEditingDomain = null;
+    ehEditingIndex = null;
+    if (ehEditorModeLabel) ehEditorModeLabel.textContent = "Element Hider — CSS Code Editor";
+    if (ehSaveRuleBtn) ehSaveRuleBtn.textContent = "Save to List";
+    if (ehCancelEditBtn) ehCancelEditBtn.style.display = "none";
+    if (clearText && ehSelectorInput) ehSelectorInput.value = "";
+  }
+
+  function updateEhBadge() {
+    if (!ehTabBadge) return;
+    let total = 0;
+    for (const rules of Object.values(ehHiddenElements || {})) {
+      if (Array.isArray(rules)) total += rules.length;
+    }
+    ehTabBadge.hidden = total === 0;
+    ehTabBadge.textContent = String(total);
+  }
+
+  async function populateEhDomainDropdown() {
+    if (!ehDomainSelect) return;
+    const prevValue = ehDomainSelect.value;
+    const domains = new Set(Object.keys(ehHiddenElements || {}));
+    try {
+      const tabs = await chrome.tabs.query({});
+      for (const tab of tabs || []) {
+        if (tab.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
+          try {
+            domains.add(new URL(tab.url).hostname.toLowerCase());
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    ehDomainSelect.replaceChildren();
+    if (domains.size === 0) {
+      const opt = document.createElement("option");
+      opt.value = "__custom__";
+      opt.textContent = "Type Custom Domain…";
+      ehDomainSelect.appendChild(opt);
+      if (ehCustomDomainInput) ehCustomDomainInput.style.display = "block";
+    } else {
+      const sorted = Array.from(domains).sort();
+      for (const domain of sorted) {
+        const opt = document.createElement("option");
+        opt.value = domain;
+        opt.textContent = domain;
+        ehDomainSelect.appendChild(opt);
+      }
+      const customOpt = document.createElement("option");
+      customOpt.value = "__custom__";
+      customOpt.textContent = "-- Type Custom Domain --";
+      ehDomainSelect.appendChild(customOpt);
+      if (prevValue && (sorted.includes(prevValue) || prevValue === "__custom__")) {
+        ehDomainSelect.value = prevValue;
+      }
+      if (ehCustomDomainInput) {
+        ehCustomDomainInput.style.display = ehDomainSelect.value === "__custom__" ? "block" : "none";
+      }
+    }
+  }
+
+  function renderEhRules() {
+    updateEhBadge();
+    if (!ehRulesContainer) return;
+    const domains = Object.keys(ehHiddenElements || {}).sort();
+    ehRulesContainer.replaceChildren();
+
+    if (!domains.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-notice";
+      empty.textContent = "No saved hidden element rules yet.";
+      ehRulesContainer.appendChild(empty);
+      return;
+    }
+
+    for (const domain of domains) {
+      const rules = Array.isArray(ehHiddenElements[domain]) ? ehHiddenElements[domain] : [];
+      if (!rules.length) continue;
+
+      const group = document.createElement("div");
+      group.className = "eh-domain-group";
+
+      const header = document.createElement("div");
+      header.className = "eh-domain-header";
+
+      const title = document.createElement("span");
+      title.className = "eh-domain-title";
+      title.textContent = `${domain} (${rules.length})`;
+
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "btn btn-danger";
+      clearBtn.style.padding = "4px 10px";
+      clearBtn.style.fontSize = "11.5px";
+      clearBtn.textContent = "Clear All";
+      clearBtn.addEventListener("click", async () => {
+        if (ehEditingDomain === domain) resetEhEditorState();
+        const updated = { ...ehHiddenElements };
+        delete updated[domain];
+        await saveEhRules(updated, `Cleared hidden elements for ${domain}.`);
+      });
+
+      header.append(title, clearBtn);
+      group.appendChild(header);
+
+      const ul = document.createElement("ul");
+      ul.className = "eh-rule-list";
+
+      rules.forEach((rule, index) => {
+        const li = document.createElement("li");
+        li.className = "eh-rule-item";
+
+        const code = document.createElement("pre");
+        code.className = "eh-rule-code";
+        code.textContent = rule;
+
+        const actions = document.createElement("div");
+        actions.className = "eh-rule-actions";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "compact-btn";
+        editBtn.textContent = "Edit";
+        editBtn.addEventListener("click", () => {
+          if (ehDomainSelect) {
+            ehDomainSelect.value = domain;
+            if (ehCustomDomainInput) ehCustomDomainInput.style.display = "none";
+          }
+          if (ehSelectorInput) ehSelectorInput.value = rule;
+          ehEditingDomain = domain;
+          ehEditingIndex = index;
+          if (ehEditorModeLabel) ehEditorModeLabel.textContent = `Editing Rule for: ${domain}`;
+          if (ehSaveRuleBtn) ehSaveRuleBtn.textContent = "Update Rule";
+          if (ehCancelEditBtn) ehCancelEditBtn.style.display = "inline-block";
+          if (ehSelectorInput) ehSelectorInput.focus();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger";
+        delBtn.style.padding = "5px 10px";
+        delBtn.style.fontSize = "11.5px";
+        delBtn.textContent = "Delete";
+        delBtn.addEventListener("click", async () => {
+          if (ehEditingDomain === domain && ehEditingIndex === index) {
+            resetEhEditorState();
+          }
+          const updated = { ...ehHiddenElements };
+          const nextRules = [...rules];
+          nextRules.splice(index, 1);
+          if (nextRules.length === 0) {
+            delete updated[domain];
+          } else {
+            updated[domain] = nextRules;
+          }
+          await saveEhRules(updated, "Rule deleted.");
+        });
+
+        actions.append(editBtn, delBtn);
+        li.append(code, actions);
+        ul.appendChild(li);
+      });
+
+      group.appendChild(ul);
+      ehRulesContainer.appendChild(group);
+    }
+  }
+
+  async function saveEhRules(nextMap, bannerMsg = "Element Hider rules saved!") {
+    try {
+      ehHiddenElements = normalizeHiddenElementsMap(nextMap);
+      await chrome.storage.local.set({ hiddenElements: ehHiddenElements });
+      renderEhRules();
+      await populateEhDomainDropdown();
+      showSavedBanner(bannerMsg);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function refreshElementHider() {
+    try {
+      const data = await chrome.storage.local.get(["hiddenElements"]);
+      ehHiddenElements = normalizeHiddenElementsMap(data && data.hiddenElements);
+      renderEhRules();
+      await populateEhDomainDropdown();
+    } catch (err) {
+      console.warn("xPrivacyGuard: Could not load Element Hider rules:", err);
+    }
+  }
+
+  if (ehDomainSelect) {
+    ehDomainSelect.addEventListener("change", () => {
+      if (!ehCustomDomainInput) return;
+      if (ehDomainSelect.value === "__custom__") {
+        ehCustomDomainInput.style.display = "block";
+        ehCustomDomainInput.focus();
+      } else {
+        ehCustomDomainInput.style.display = "none";
+      }
+    });
+  }
+
+  if (ehCancelEditBtn) {
+    ehCancelEditBtn.addEventListener("click", () => resetEhEditorState());
+  }
+
+  if (ehSaveRuleBtn) {
+    ehSaveRuleBtn.addEventListener("click", async () => {
+      let targetDomain = ehDomainSelect ? ehDomainSelect.value : "";
+      if (targetDomain === "__custom__") {
+        targetDomain = cleanDomain(ehCustomDomainInput ? ehCustomDomainInput.value : "");
+      } else {
+        targetDomain = cleanDomain(targetDomain);
+      }
+      const cssRule = ehSelectorInput ? ehSelectorInput.value.trim() : "";
+
+      if (!targetDomain) {
+        showError("Please select or enter a valid domain.");
+        return;
+      }
+      if (!cssRule) {
+        showError("Please enter CSS code in the editor box.");
+        return;
+      }
+
+      const updated = {};
+      for (const [dom, list] of Object.entries(ehHiddenElements)) {
+        updated[dom] = [...list];
+      }
+      if (ehEditingDomain && ehEditingIndex !== null && updated[ehEditingDomain]) {
+        updated[ehEditingDomain].splice(ehEditingIndex, 1);
+        if (updated[ehEditingDomain].length === 0) delete updated[ehEditingDomain];
+      }
+      if (!updated[targetDomain]) updated[targetDomain] = [];
+      if (!updated[targetDomain].includes(cssRule)) {
+        updated[targetDomain].push(cssRule);
+      }
+
+      resetEhEditorState();
+      if (ehCustomDomainInput) ehCustomDomainInput.value = "";
+      await saveEhRules(updated, `Saved rule for ${targetDomain}.`);
+    });
+  }
+
+  if (ehSelectorInput) {
+    ehSelectorInput.addEventListener("keydown", function (e) {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const start = this.selectionStart;
+        const end = this.selectionEnd;
+        this.value = this.value.substring(0, start) + "    " + this.value.substring(end);
+        this.selectionStart = this.selectionEnd = start + 4;
+      }
+    });
+  }
+
+  if (ehExportBtn) {
+    ehExportBtn.addEventListener("click", () => {
+      const jsonStr = JSON.stringify(ehHiddenElements || {}, null, 2);
+      const blob = new Blob([jsonStr], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "element-hider-backup.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showSavedBanner("Element Hider rules exported!");
+    });
+  }
+
+  if (ehImportBtn && ehImportFile) {
+    ehImportBtn.addEventListener("click", () => ehImportFile.click());
+    ehImportFile.addEventListener("change", async (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const rawMap = (parsed && parsed.settings && parsed.settings.hiddenElements)
+          ? parsed.settings.hiddenElements
+          : (parsed && parsed.hiddenElements && !Array.isArray(parsed.hiddenElements))
+            ? parsed.hiddenElements
+            : parsed;
+        const normalized = normalizeHiddenElementsMap(rawMap);
+        if (Object.keys(normalized).length === 0) {
+          throw new Error("No valid Element Hider rules found in JSON file.");
+        }
+        await saveEhRules(normalized, `Imported Element Hider rules for ${Object.keys(normalized).length} domains!`);
+      } catch (err) {
+        showError(err);
+      } finally {
+        ehImportFile.value = "";
+      }
+    });
+  }
+
+  if (chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, namespace) => {
+      if (namespace === "local" && changes.hiddenElements) {
+        ehHiddenElements = normalizeHiddenElementsMap(changes.hiddenElements.newValue);
+        renderEhRules();
+        populateEhDomainDropdown();
+      }
+    });
+  }
+
+  loadSettings().then(() => Promise.all([refreshDiagnostics(), refreshElementHider()])).catch((error) => {
     console.error("xPrivacyGuard: Could not load settings:", error);
     showError(error);
   });
@@ -1339,6 +1674,45 @@ function optimizeCookieWhitelist(list) {
   return optimized.sort();
 }
 
+function normalizeHiddenElementsMap(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [domainKey, rules] of Object.entries(raw)) {
+    const domain = cleanDomain(domainKey);
+    if (!domain || !Array.isArray(rules)) continue;
+    const cleanedRules = Array.from(new Set(
+      rules
+        .filter((r) => typeof r === "string")
+        .map((r) => r.trim())
+        .filter(Boolean)
+    ));
+    if (cleanedRules.length > 0) {
+      out[domain] = cleanedRules;
+    }
+  }
+  return out;
+}
+
+function isStandaloneElementHiderBackup(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  const knownKeys = new Set([
+    "version", "exportedAt", "settings", "mode", "enableGPC",
+    "excludedDomains", "mutedSites", "allowCopyPasteDomains",
+    "filterDisabledDomains", "filterLists", "customFilterRules",
+    "filterUpdateHours", "disableFilterStats", "filterDebug",
+    "cookieManager", "HiddenElements", "whitelist", "isSetup",
+    "deleteOnTabClose", "deleteOnChromeClose", "hiddenElements"
+  ]);
+  const entries = Object.entries(obj);
+  if (entries.length === 0) return false;
+  return entries.every(([k, v]) => (
+    !knownKeys.has(k) &&
+    k.includes(".") &&
+    Array.isArray(v) &&
+    v.every((item) => typeof item === "string")
+  ));
+}
+
 function buildSettingsExportPayload(data, fallback = {}) {
   const fbCookie = fallback.cookieManager || {};
   return {
@@ -1356,6 +1730,7 @@ function buildSettingsExportPayload(data, fallback = {}) {
       filterUpdateHours: Number(data.filterUpdateHours) || Number(fallback.filterUpdateHours) || 24,
       disableFilterStats: data.disableFilterStats === true || fallback.disableFilterStats === true,
       filterDebug: data.filterDebug === true || fallback.filterDebug === true,
+      hiddenElements: normalizeHiddenElementsMap(data.hiddenElements !== undefined ? data.hiddenElements : fallback.hiddenElements),
       cookieManager: {
         setup: data.cookieManagerSetup !== undefined ? data.cookieManagerSetup === true : (fbCookie.setup === true),
         deleteOnTabClose: data.cookieDeleteOnTabClose !== undefined ? data.cookieDeleteOnTabClose === true : (fbCookie.deleteOnTabClose === true),
@@ -1381,6 +1756,15 @@ function parseAndValidateImportSettings(parsed) {
       cookieWhitelist: whitelist,
       cookieManagerSetup: true
     };
+  }
+
+  // Legacy standalone Element-Hider export: { "example.com": [".ad { display: none !important; }"] }
+  if (isStandaloneElementHiderBackup(parsed)) {
+    const hiddenElements = normalizeHiddenElementsMap(parsed);
+    if (Object.keys(hiddenElements).length === 0) {
+      throw new Error("No valid rules found in Element Hider backup.");
+    }
+    return { hiddenElements };
   }
 
   const settings = (parsed.settings && typeof parsed.settings === "object") ? parsed.settings : parsed;
@@ -1420,6 +1804,9 @@ function parseAndValidateImportSettings(parsed) {
   }
   if (typeof settings.filterDebug === "boolean") {
     toSet.filterDebug = settings.filterDebug;
+  }
+  if (settings.hiddenElements && typeof settings.hiddenElements === "object" && !Array.isArray(settings.hiddenElements)) {
+    toSet.hiddenElements = normalizeHiddenElementsMap(settings.hiddenElements);
   }
 
   // Unified Cookie Manager section

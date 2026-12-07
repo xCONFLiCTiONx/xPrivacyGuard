@@ -12,7 +12,8 @@
     "webRequest",
     "tabs",
     "cookies",
-    "browsingData"
+    "browsingData",
+    "contextMenus"
   ],
   "optional_permissions": [
     "declarativeNetRequestFeedback"

@@ -552,6 +552,83 @@
         overflow-wrap: anywhere;
       }
 
+      .eh-editor-row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+
+      .eh-editor-row select,
+      .eh-editor-row input {
+        margin-bottom: 0;
+        flex: 1;
+        min-width: 160px;
+      }
+
+      .eh-domain-group {
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 12px;
+        margin-bottom: 10px;
+      }
+
+      .eh-domain-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 8px;
+      }
+
+      .eh-domain-title {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--accent-bright);
+      }
+
+      .eh-rule-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 240px;
+        overflow-y: auto;
+        scrollbar-color: #3f3f46 var(--bg);
+      }
+
+      .eh-rule-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: var(--surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: 5px;
+        padding: 8px 10px;
+      }
+
+      .eh-rule-code {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        color: var(--text);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .eh-rule-actions {
+        display: flex;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
       .footer-note {
         margin-top: 20px;
         font-size: 11.5px;
@@ -585,6 +662,9 @@
       <button type="button" role="tab" id="tab-general" aria-selected="true" data-panel="panel-general">General</button>
       <button type="button" role="tab" id="tab-filters" aria-selected="false" data-panel="panel-filters">Filters &amp; Rules</button>
       <button type="button" role="tab" id="tab-cookies" aria-selected="false" data-panel="panel-cookies">Cookies</button>
+      <button type="button" role="tab" id="tab-element-hider" aria-selected="false" data-panel="panel-element-hider">
+        Element Hider<span id="eh-tab-badge" class="tab-badge" hidden>0</span>
+      </button>
       <button type="button" role="tab" id="tab-debug" aria-selected="false" data-panel="panel-debug">Filter Debug</button>
       <button type="button" role="tab" id="tab-diagnostics" aria-selected="false" data-panel="panel-diagnostics">
         Site Diagnostics<span id="diag-tab-badge" class="tab-badge" hidden>0</span>
@@ -638,7 +718,7 @@
 
           <div class="card">
             <h2>Backup &amp; Restore</h2>
-            <p class="muted">Export or import your complete xPrivacyGuard configuration — including protection mode, GPC toggle, excluded domains, muted sites, filter lists, custom rules, and Cookie Manager settings &amp; whitelist. Also imports legacy Cookie Manager (.json / .txt) backups without overwriting your other settings.</p>
+            <p class="muted">Export or import your complete xPrivacyGuard configuration — including protection mode, GPC toggle, excluded domains, muted sites, filter lists, custom rules, Element Hider CSS rules, and Cookie Manager settings &amp; whitelist. Also imports legacy Cookie Manager (.json / .txt) and standalone Element Hider (.json) backups without overwriting your other settings.</p>
             <div class="row-actions">
               <button class="btn" id="export-settings-btn" type="button">Export Settings</button>
               <button class="btn compact-btn" id="copy-settings-btn" type="button">Copy Settings</button>
@@ -722,6 +802,36 @@
               <button class="btn" id="save-cookie-whitelist-btn" type="button">Save Whitelist</button>
             </div>
             <p class="muted" style="margin-top: 10px; margin-bottom: 0;">Cookie Manager settings and whitelist are included automatically in <strong>General → Backup &amp; Restore</strong> (which also accepts legacy Cookie Manager backup files).</p>
+          </div>
+        </div>
+      </div>
+
+      <div role="tabpanel" id="panel-element-hider" aria-labelledby="tab-element-hider" hidden="until-found">
+        <div class="panel-inner">
+          <div class="card">
+            <h2 id="eh-editor-mode-label">Element Hider — CSS Code Editor</h2>
+            <p class="muted">Hide unwanted page elements per domain using custom CSS rules, right-clicking any element and choosing <strong>Hide Element</strong>, or launching the Element Picker from the popup.</p>
+            <div class="eh-editor-row">
+              <select id="eh-domain-select" aria-label="Target domain">
+                <option value="">Loading open tabs…</option>
+              </select>
+              <input type="text" id="eh-custom-domain-input" placeholder="e.g. mail.google.com" style="display: none;" aria-label="Custom domain" />
+              <button class="btn" id="eh-save-rule-btn" type="button">Save to List</button>
+              <button class="btn compact-btn" id="eh-cancel-edit-btn" type="button" style="display: none;">Cancel</button>
+            </div>
+            <textarea id="eh-selector-input" style="min-height: 110px;" placeholder=".unwanted-banner {&#10;    display: none !important;&#10;}"></textarea>
+            <div class="row-actions">
+              <button class="btn compact-btn" id="eh-export-btn" type="button">Export Element Hider JSON</button>
+              <button class="btn compact-btn" id="eh-import-btn" type="button">Import Element Hider JSON</button>
+              <input type="file" id="eh-import-file" accept=".json,application/json" style="display: none;" />
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Saved Hidden Elements</h2>
+            <div id="eh-rules-container">
+              <div class="empty-notice">No saved hidden element rules yet.</div>
+            </div>
           </div>
         </div>
       </div>

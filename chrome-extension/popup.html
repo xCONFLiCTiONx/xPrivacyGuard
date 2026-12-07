@@ -32,8 +32,8 @@
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         margin: 0;
-        padding: 10px 11px;
-        width: 356px;
+        padding: 8px 10px;
+        width: 396px;
         background-color: var(--bg);
         color: var(--text);
         accent-color: var(--accent);
@@ -58,8 +58,8 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 8px;
-        padding-bottom: 8px;
+        margin-bottom: 6px;
+        padding-bottom: 6px;
         border-bottom: 1px solid var(--border);
       }
 
@@ -119,8 +119,8 @@
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 8px;
-        padding: 8px 10px;
-        margin-bottom: 7px;
+        padding: 7px 9px;
+        margin-bottom: 6px;
       }
 
       .card-head {
@@ -128,7 +128,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 6px;
+        margin-bottom: 5px;
       }
 
       .card-title {
@@ -144,7 +144,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 7px;
+        margin-bottom: 5px;
       }
 
       .domain-name {
@@ -203,8 +203,8 @@
         border-radius: 6px;
         font-size: 11.5px;
         font-weight: 600;
-        padding: 4px 10px;
-        height: 27px;
+        padding: 3px 10px;
+        height: 25px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -327,7 +327,7 @@
       .divider {
         height: 1px;
         background: var(--border-subtle);
-        margin: 7px 0;
+        margin: 5px 0;
       }
 
       .feature-row {
@@ -335,6 +335,17 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
+      }
+
+      .feature-row + .feature-row {
+        margin-top: 5px;
+      }
+
+      .feature-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
       }
 
       .feature-info {
@@ -358,8 +369,8 @@
       .hint {
         font-size: 10.5px;
         color: var(--text-muted);
-        margin-top: 5px;
-        line-height: 1.3;
+        margin-top: 4px;
+        line-height: 1.25;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -383,7 +394,7 @@
       }
 
       .filter-stat {
-        padding: 4px 4px;
+        padding: 3px 4px;
         border-radius: 6px;
         background: var(--bg);
         border: 1px solid var(--border-subtle);
@@ -392,8 +403,8 @@
 
       .filter-stat strong {
         display: block;
-        font-size: 14px;
-        line-height: 1.15;
+        font-size: 13px;
+        line-height: 1.1;
         font-variant-numeric: tabular-nums;
         color: var(--accent);
       }
@@ -436,9 +447,9 @@
         display: flex;
         flex-wrap: wrap;
         gap: 4px;
-        max-height: 52px;
+        max-height: 44px;
         overflow-y: auto;
-        margin-top: 6px;
+        margin-top: 5px;
         scrollbar-color: #3f3f46 var(--surface);
       }
 
@@ -488,8 +499,8 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-top: 6px;
-        padding-top: 6px;
+        margin-top: 5px;
+        padding-top: 5px;
         border-top: 1px solid var(--border);
       }
 
@@ -549,6 +560,22 @@
         </div>
         <button id="toggle-copy-paste-btn" class="btn-secondary btn-inline" type="button" aria-pressed="false" disabled>Enable</button>
       </div>
+
+      <div class="feature-row" title="Pick an element on this page to hide, or right-click → Hide Element">
+        <div class="feature-info">
+          <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+            <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+            <line x1="1" y1="1" x2="23" y2="23"></line>
+          </svg>
+          <span class="feature-label">Element Hider</span>
+          <span class="badge badge-disabled" id="element-hider-badge">0</span>
+        </div>
+        <div class="feature-actions">
+          <button id="pick-element-btn" class="btn-amber-soft btn-inline" type="button" disabled>Pick</button>
+          <button id="manage-hidden-btn" class="btn-secondary btn-inline" type="button">Manage</button>
+        </div>
+      </div>
     </div>
 
     <div class="card" id="filter-card" title="Network counts use optional DNR feedback">
@@ -590,8 +617,8 @@
 
     <div class="footer">
       <a href="#" id="open-options-link">Settings</a>
+      <a href="#" id="open-element-hider-link">Element Hider</a>
       <a href="#" id="open-diagnostics-link">Diagnostics</a>
-      <a href="https://xconflictionx.cc/tools/privacy-test/" target="_blank" rel="noopener noreferrer">Test Page</a>
     </div>
 
     <script src="popup.js"></script>

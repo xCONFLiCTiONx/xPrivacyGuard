@@ -8,7 +8,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   const newDomainInput = document.getElementById("new-domain-input");
   const addDomainBtn = document.getElementById("add-domain-btn");
   const openOptionsLink = document.getElementById("open-options-link");
+  const openElementHiderLink = document.getElementById("open-element-hider-link");
   const openDiagnosticsLink = document.getElementById("open-diagnostics-link");
+  const elementHiderBadgeEl = document.getElementById("element-hider-badge");
+  const pickElementBtn = document.getElementById("pick-element-btn");
+  const manageHiddenBtn = document.getElementById("manage-hidden-btn");
   const filterCardEl = document.getElementById("filter-card");
   const toggleFilterBtn = document.getElementById("toggle-filter-site");
   const siteMuteBtn = document.getElementById("site-mute-btn");
@@ -28,6 +32,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   let filterDisabledDomains = [];
   let mutedSites = [];
   let allowCopyPasteDomains = [];
+  let hiddenElements = {};
   let cookieState = {
     setup: false,
     deleteOnTabClose: false,
@@ -90,7 +95,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       "cookieManagerSetup",
       "cookieDeleteOnTabClose",
       "cookieDeleteOnChromeClose",
-      "cookieWhitelist"
+      "cookieWhitelist",
+      "hiddenElements"
     ]);
     const mode = data.mode === "cautious" || data.mode === "extreme"
       ? "cautious"
@@ -103,6 +109,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     filterDisabledDomains = data.filterDisabledDomains || [];
     mutedSites = data.mutedSites || [];
     allowCopyPasteDomains = data.allowCopyPasteDomains || [];
+    hiddenElements = (data.hiddenElements && typeof data.hiddenElements === "object" && !Array.isArray(data.hiddenElements))
+      ? data.hiddenElements
+      : {};
     cookieState = {
       setup: data.cookieManagerSetup === true,
       deleteOnTabClose: data.cookieDeleteOnTabClose === true,
@@ -207,6 +216,22 @@ document.addEventListener("DOMContentLoaded", async () => {
           toggleCopyPasteBtn.title = `Allow copy, paste, and text selection on ${activeDomain}`;
           toggleCopyPasteBtn.className = "btn-green-soft btn-inline";
         }
+      }
+    }
+
+    if (elementHiderBadgeEl && pickElementBtn) {
+      if (!isWebPage || !activeDomain) {
+        elementHiderBadgeEl.textContent = "N/A";
+        elementHiderBadgeEl.className = "badge badge-disabled";
+        pickElementBtn.disabled = true;
+        pickElementBtn.title = "Element Hider unavailable on this page";
+      } else {
+        const siteRules = Array.isArray(hiddenElements[activeDomain]) ? hiddenElements[activeDomain] : [];
+        const count = siteRules.length;
+        elementHiderBadgeEl.textContent = count > 0 ? `${count} hidden` : "0";
+        elementHiderBadgeEl.className = count > 0 ? "badge badge-excluded" : "badge badge-disabled";
+        pickElementBtn.disabled = false;
+        pickElementBtn.title = `Click an element on ${activeDomain} to hide it`;
       }
     }
 
@@ -451,6 +476,35 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
+  if (pickElementBtn) {
+    pickElementBtn.addEventListener("click", async () => {
+      if (!isWebPage || !activeTab || typeof activeTab.id !== "number") return;
+      try {
+        pickElementBtn.disabled = true;
+        const response = await chrome.runtime.sendMessage({
+          action: "startElementPicker",
+          tabId: activeTab.id
+        });
+        if (!response || !response.success) {
+          throw new Error((response && response.error) || "Could not start Element Picker on this tab.");
+        }
+        window.close();
+      } catch (err) {
+        console.error("xPrivacyGuard: Could not start Element Picker:", err);
+        alert(`Could not start Element Picker: ${err.message}`);
+        updateUI();
+      }
+    });
+  }
+
+  function openElementHiderSettings(e) {
+    if (e) e.preventDefault();
+    chrome.tabs.create({ url: chrome.runtime.getURL("settings.html#element-hider") });
+  }
+
+  if (manageHiddenBtn) manageHiddenBtn.addEventListener("click", openElementHiderSettings);
+  if (openElementHiderLink) openElementHiderLink.addEventListener("click", openElementHiderSettings);
+
   if (siteMuteBtn) siteMuteBtn.addEventListener("click", toggleSiteMute);
   if (toggleCopyPasteBtn) toggleCopyPasteBtn.addEventListener("click", toggleAllowCopyPaste);
 
@@ -564,6 +618,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
       if (changes.cookieWhitelist) {
         cookieState.whitelist = Array.isArray(changes.cookieWhitelist.newValue) ? changes.cookieWhitelist.newValue : [];
+        dirty = true;
+      }
+      if (changes.hiddenElements) {
+        const nextVal = changes.hiddenElements.newValue;
+        hiddenElements = (nextVal && typeof nextVal === "object" && !Array.isArray(nextVal)) ? nextVal : {};
         dirty = true;
       }
       if (dirty) updateUI();

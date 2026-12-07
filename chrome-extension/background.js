@@ -265,8 +265,64 @@ async function doSyncContentScripts() {
   await syncGpcState(data.enableGPC !== false);
 
   await syncAllowCopyPasteScript(allowCopyPasteDomains);
+  await syncElementHiderScript();
   await syncFilterContentScript(excludedDomains, filterDisabledDomains);
   await FilterEngine.rebuildDynamicRules();
+}
+
+async function syncElementHiderScript() {
+  if (!chrome.scripting || !chrome.scripting.getRegisteredContentScripts) return;
+  const config = {
+    id: "xPrivacyGuard-element-hider",
+    matches: ["http://*/*", "https://*/*"],
+    js: ["element-hider.js"],
+    runAt: "document_start"
+  };
+  const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [config.id] });
+  if (registered && registered.length > 0) {
+    await chrome.scripting.updateContentScripts([config]);
+  } else {
+    try {
+      await chrome.scripting.registerContentScripts([config]);
+    } catch (err) {
+      if (err && err.message && err.message.includes("Duplicate script ID")) {
+        await chrome.scripting.updateContentScripts([config]);
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
+const ELEMENT_HIDER_MENU_ID = "xpg-hide-element";
+
+function ensureElementHiderContextMenu() {
+  if (!chrome.contextMenus || !chrome.contextMenus.removeAll || !chrome.contextMenus.create) return;
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: ELEMENT_HIDER_MENU_ID,
+      title: "Hide Element",
+      contexts: ["all"],
+      documentUrlPatterns: ["http://*/*", "https://*/*"]
+    }, () => {
+      if (chrome.runtime && chrome.runtime.lastError) {
+        // Ignore duplicate/creation warnings
+      }
+    });
+  });
+}
+
+if (chrome.contextMenus && chrome.contextMenus.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (!info || info.menuItemId !== ELEMENT_HIDER_MENU_ID) return;
+    if (!tab || typeof tab.id !== "number" || !tab.url) return;
+    if (!tab.url.startsWith("http://") && !tab.url.startsWith("https://")) return;
+    chrome.tabs.sendMessage(tab.id, { action: "hideElementClicked" }, () => {
+      if (chrome.runtime && chrome.runtime.lastError) {
+        // Content script unavailable on this tab
+      }
+    });
+  });
 }
 
 // GPC State Synchronization
@@ -746,6 +802,52 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message && message.action === "openElementHiderOptions") {
+    if (chrome.tabs && chrome.tabs.create && chrome.runtime && chrome.runtime.getURL) {
+      chrome.tabs.create({ url: chrome.runtime.getURL("settings.html#element-hider") }).then(
+        () => sendResponse({ success: true }),
+        (err) => sendResponse({ success: false, error: err && err.message ? err.message : String(err) })
+      );
+      return true;
+    }
+    sendResponse({ success: false, error: "Tabs API unavailable." });
+    return true;
+  }
+
+  if (message && message.action === "startElementPicker") {
+    (async () => {
+      try {
+        const tabId = typeof message.tabId === "number" ? message.tabId : (sender && sender.tab && sender.tab.id);
+        if (typeof tabId !== "number" || tabId <= 0) {
+          sendResponse({ success: false, error: "Invalid tab." });
+          return;
+        }
+        try {
+          const res = await chrome.tabs.sendMessage(tabId, { action: "startElementPicker" });
+          sendResponse(res || { success: true });
+          return;
+        } catch (_) {
+          if (chrome.scripting && chrome.scripting.executeScript) {
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              files: ["element-hider.js"]
+            });
+            const res = await chrome.tabs.sendMessage(tabId, { action: "startElementPicker" });
+            sendResponse(res || { success: true });
+            return;
+          }
+          throw new Error("Could not connect to page content script.");
+        }
+      } catch (err) {
+        sendResponse({
+          success: false,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    })();
+    return true;
+  }
+
   if (message && message.action === "syncMutedSites") {
     applyAllMutedSites().then(
       () => sendResponse({ success: true }),
@@ -857,6 +959,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 chrome.runtime.onInstalled.addListener((details) => {
   initBadgeAppearance();
+  ensureElementHiderContextMenu();
   refreshAllTabIcons().catch(() => {});
   applyAllMutedSites().catch(() => {});
   syncContentScripts().catch((err) => {
@@ -880,6 +983,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 
 chrome.runtime.onStartup.addListener(() => {
   initBadgeAppearance();
+  ensureElementHiderContextMenu();
   initTabBlockCounts();
   refreshAllTabIcons().catch(() => {});
   syncContentScripts().catch((err) => {
