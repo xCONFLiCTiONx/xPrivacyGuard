@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhoneLocked
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
@@ -121,6 +122,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import com.xconflictionx.xprivacyguard.callguard.ui.CallGuardScreen
+import com.xconflictionx.xprivacyguard.callguard.ui.CallGuardViewModel
 import com.xconflictionx.xprivacyguard.config.CloudflareOneConfig
 import com.xconflictionx.xprivacyguard.config.WireGuardConfig
 import com.xconflictionx.xprivacyguard.dns.ZeroTrustDnsConfig
@@ -182,6 +185,7 @@ private enum class AppDestination(val title: String, val icon: ImageVector) {
     STATS("Stats", Icons.Default.BarChart),
     TUNNEL("Tunnel", Icons.Default.SettingsEthernet),
     APPS("Apps", Icons.Default.Apps),
+    CALL_GUARD("Call Guard", Icons.Default.PhoneLocked),
     SECURITY("Security", Icons.Default.Lock),
     FILTERS("Filters", Icons.Default.FilterList),
     SETTINGS("Settings", Icons.Default.Settings)
@@ -190,6 +194,8 @@ private enum class AppDestination(val title: String, val icon: ImageVector) {
 @Composable
 fun XPrivacyGuardApp(
     viewModel: MainViewModel,
+    callGuardViewModel: CallGuardViewModel,
+    onRequestCallScreeningRole: () -> Unit,
     onToggleVpn: (Boolean) -> Unit,
     onImportFilterFiles: () -> Unit,
     onImportWgConfFile: () -> Unit,
@@ -220,6 +226,9 @@ fun XPrivacyGuardApp(
     val xSecuritySyncResult by viewModel.xSecuritySyncResult.collectAsState()
     val isSyncingSecurity by viewModel.isSyncingSecurity.collectAsState()
     val showAlwaysOnPrompt by viewModel.showAlwaysOnPrompt.collectAsState()
+    val callGuardSettings by callGuardViewModel.settings.collectAsState()
+    val callGuardPerms by callGuardViewModel.permissions.collectAsState()
+    val callGuardBlockedCount by callGuardViewModel.totalBlockedCallsCount.collectAsState()
 
     var currentDest by remember { mutableStateOf(AppDestination.HOME) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -359,6 +368,8 @@ fun XPrivacyGuardApp(
                                 onClick = {
                                     if (dest == AppDestination.SECURITY) {
                                         viewModel.refreshDeviceSecurityReport()
+                                    } else if (dest == AppDestination.CALL_GUARD) {
+                                        callGuardViewModel.refreshPermissions()
                                     }
                                     currentDest = dest
                                     scope.launch { drawerState.close() }
@@ -472,7 +483,11 @@ fun XPrivacyGuardApp(
                                     onToggleVpn(!isActive)
                                 }
                             },
-                            onOpenTunnel = { currentDest = AppDestination.TUNNEL }
+                            onOpenTunnel = { currentDest = AppDestination.TUNNEL },
+                            callShieldActive = !callGuardSettings.isPaused && callGuardPerms.isScreeningReady,
+                            callShieldPaused = callGuardSettings.isPaused,
+                            callShieldBlockedCount = callGuardBlockedCount,
+                            onOpenCallGuard = { currentDest = AppDestination.CALL_GUARD }
                         )
                         AppDestination.STATS -> StatsScreen(
                             state = vpnState,
@@ -514,6 +529,11 @@ fun XPrivacyGuardApp(
                             onRefreshApps = { viewModel.refreshInstalledApps() },
                             onToggleAppBypass = { app, shouldBypass -> viewModel.toggleAppBypass(app, shouldBypass) },
                             onClearAllBypassed = { viewModel.clearAllBypassedApps() }
+                        )
+                        AppDestination.CALL_GUARD -> CallGuardScreen(
+                            viewModel = callGuardViewModel,
+                            onRequestCallScreeningRole = onRequestCallScreeningRole,
+                            onShowBanner = { viewModel.showBanner(it) }
                         )
                         AppDestination.SECURITY -> SecurityScreen(
                             report = deviceSecurityReport,
@@ -621,7 +641,11 @@ fun XPrivacyGuardApp(
 private fun HomeScreen(
     state: VpnRuntimeState,
     onToggleConnect: () -> Unit,
-    onOpenTunnel: () -> Unit
+    onOpenTunnel: () -> Unit,
+    callShieldActive: Boolean,
+    callShieldPaused: Boolean,
+    callShieldBlockedCount: Int,
+    onOpenCallGuard: () -> Unit
 ) {
     val isConnected = state.status == TunnelStatus.CONNECTED
     val isConnecting = state.status == TunnelStatus.CONNECTING
@@ -803,37 +827,71 @@ private fun HomeScreen(
                 )
             }
 
-            // Minimal futuristic protocol indicator pill at bottom
+            // Minimal futuristic protocol + Call Shield indicator pills at bottom
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(AgSurface)
-                    .border(1.dp, AgBorder, RoundedCornerShape(999.dp))
-                    .clickable { onOpenTunnel() }
-                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (isConnected) CfOrange else AgTextMuted)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = transportLabel,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = AgTextSecondary
-                )
-                if (state.isAlwaysOnActive) {
-                    Spacer(modifier = Modifier.width(10.dp))
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(AgSurface)
+                        .border(1.dp, AgBorder, RoundedCornerShape(999.dp))
+                        .clickable { onOpenTunnel() }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) CfOrange else AgTextMuted)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
                     Text(
-                        text = "• ALWAYS-ON",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = CfOrange,
-                        letterSpacing = 1.sp
+                        text = transportLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AgTextSecondary
+                    )
+                    if (state.isAlwaysOnActive) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "• ALWAYS-ON",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CfOrange,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+                }
+
+                val csDotColor = when {
+                    callShieldActive -> AgSuccess
+                    callShieldPaused -> AgError
+                    else -> CfOrangeBright
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(AgSurface)
+                        .border(1.dp, AgBorder, RoundedCornerShape(999.dp))
+                        .clickable { onOpenCallGuard() }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(csDotColor)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = if (callShieldBlockedCount > 0) "Calls ($callShieldBlockedCount)" else "Call Shield",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AgTextSecondary
                     )
                 }
             }

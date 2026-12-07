@@ -1,6 +1,8 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
+    id("androidx.room")
 }
 
 val releaseKeystorePath = providers.environmentVariable("XPRIVACYGUARD_KEYSTORE_PATH").orNull
@@ -117,6 +119,10 @@ android {
     }
 }
 
+room {
+    schemaDirectory("$projectDir/schemas")
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.11.00")
     implementation(composeBom)
@@ -135,6 +141,14 @@ dependencies {
 
     // BouncyCastle for WireGuard cryptography (X25519, ChaCha20-Poly1305, BLAKE2s)
     implementation("org.bouncycastle:bcprov-jdk18on:1.80.2")
+
+    // Call Guard Shield: Room, DataStore, WorkManager, Gson
+    implementation("androidx.room:room-runtime:2.8.4")
+    implementation("androidx.room:room-ktx:2.8.4")
+    ksp("androidx.room:room-compiler:2.8.4")
+    implementation("androidx.datastore:datastore-preferences:1.2.1")
+    implementation("androidx.work:work-runtime-ktx:2.11.2")
+    implementation("com.google.code.gson:gson:2.11.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

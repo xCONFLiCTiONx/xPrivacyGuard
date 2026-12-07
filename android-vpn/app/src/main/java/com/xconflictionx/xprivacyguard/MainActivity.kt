@@ -3,6 +3,7 @@ package com.xconflictionx.xprivacyguard
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -18,6 +19,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import com.xconflictionx.xprivacyguard.callguard.ui.CallGuardViewModel
 import com.xconflictionx.xprivacyguard.ui.MainViewModel
 import com.xconflictionx.xprivacyguard.ui.XPrivacyGuardApp
 import com.xconflictionx.xprivacyguard.vpn.VpnStateManager
@@ -26,6 +28,7 @@ import com.xconflictionx.xprivacyguard.vpn.XPrivacyGuardService
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private val callGuardViewModel: CallGuardViewModel by viewModels()
     private var startTunnelAfterVpnGrant: Boolean = true
     private var firstRunStep: Int = 0
     private var isRunningFirstRunFlow: Boolean = false
@@ -93,6 +96,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val callScreeningRoleLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        callGuardViewModel.refreshPermissions()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -103,6 +112,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             XPrivacyGuardApp(
                 viewModel = viewModel,
+                callGuardViewModel = callGuardViewModel,
+                onRequestCallScreeningRole = { requestCallScreeningRole() },
                 onToggleVpn = { shouldConnect ->
                     if (shouldConnect) {
                         startTunnelAfterVpnGrant = true
@@ -218,6 +229,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissionStatus()
+        callGuardViewModel.refreshPermissions()
     }
 
     override fun onStop() {
@@ -319,5 +331,19 @@ class MainActivity : ComponentActivity() {
             action = XPrivacyGuardService.ACTION_STOP
         }
         startService(intent)
+    }
+
+    private fun requestCallScreeningRole() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) == true &&
+                !roleManager.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
+            ) {
+                val intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
+                callScreeningRoleLauncher.launch(intent)
+            } else {
+                callGuardViewModel.refreshPermissions()
+            }
+        }
     }
 }
