@@ -24,6 +24,9 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
 
     public AetherSessionInfo? SessionInfo { get; private set; }
     public bool IsAlive => _tunnel?.IsAlive == true;
+    public bool HasReusableIdentity =>
+        _identity is { Handle: > 0 } id
+        && id.Info.Summary is { HasMasqueCert: true, CertUsable: true };
 
     public AetherMasqueTransport(
         string identityDir,
@@ -37,18 +40,36 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
         _onIdentityOpened = onIdentityOpened;
     }
 
-    public async Task<AetherSessionInfo> ConnectAsync(CancellationToken ct = default)
+    public async Task<AetherSessionInfo> ConnectAsync(CancellationToken ct = default, bool reuseIdentity = false)
     {
-        await DisconnectAsync().ConfigureAwait(false);
+        if (reuseIdentity && HasReusableIdentity)
+        {
+            await DisconnectTunnelOnlyAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            await DisconnectAsync().ConfigureAwait(false);
+        }
+
         Directory.CreateDirectory(_identityDir);
 
-        _onStatus("Opening Cloudflare MASQUE identity...");
-        var identityPath = Path.Combine(_identityDir, "aether.toml");
-        VpnLogger.Info("AUTH", $"Opening identity at '{identityPath}' (team='{_config.NormalizedTeam}', enrolled={_config.IsEnrolled}, hasToken={_config.HasValidToken}, hasServiceToken={_config.HasServiceToken}, preferH2={_config.PreferHttp2}, enableEch={_config.EnableEch})");
-        _identity = await AetherIdentity.OpenAsync(identityPath, _config, ct).ConfigureAwait(false);
+        var reusedExistingIdentity = false;
+        if (_identity is not null && HasReusableIdentity)
+        {
+            reusedExistingIdentity = true;
+            VpnLogger.Info("AUTH", $"Reusing open Cloudflare MASQUE identity (deviceId='{_identity.Info.Summary.DeviceId}', org='{_identity.Info.Summary.Organization}')");
+        }
+        else
+        {
+            _onStatus("Opening Cloudflare MASQUE identity...");
+            var identityPath = Path.Combine(_identityDir, "aether.toml");
+            VpnLogger.Info("AUTH", $"Opening identity at '{identityPath}' (team='{_config.NormalizedTeam}', enrolled={_config.IsEnrolled}, hasToken={_config.HasValidToken}, hasServiceToken={_config.HasServiceToken}, preferH2={_config.PreferHttp2}, enableEch={_config.EnableEch})");
+            _identity = await AetherIdentity.OpenAsync(identityPath, _config, ct).ConfigureAwait(false);
+            var opened = _identity.Info.Summary;
+            VpnLogger.Info("AUTH", $"Identity opened: deviceId='{opened.DeviceId}', org='{opened.Organization}', ipv4='{opened.Ipv4}', ipv6='{opened.Ipv6}', assignedEndpoint='{opened.AssignedEndpoint}', hasMasqueCert={opened.HasMasqueCert}, certUsable={opened.CertUsable}");
+        }
 
         var summary = _identity.Info.Summary;
-        VpnLogger.Info("AUTH", $"Identity opened: deviceId='{summary.DeviceId}', org='{summary.Organization}', ipv4='{summary.Ipv4}', ipv6='{summary.Ipv6}', assignedEndpoint='{summary.AssignedEndpoint}', hasMasqueCert={summary.HasMasqueCert}, certUsable={summary.CertUsable}");
         if (!summary.HasMasqueCert)
             throw new InvalidOperationException("Cloudflare device identity does not have a MASQUE certificate.");
 
@@ -65,30 +86,17 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
         VpnLogger.Info("MASQUE", $"Starting raw tunnel to {peer} (h2={_config.PreferHttp2}, ech={useEch}, mtu=1280)");
         try
         {
-            _tunnel = await AetherRawTunnel.StartAsync(
-                identity: _identity.Handle,
-                peer: peer,
-                useHttp2: _config.PreferHttp2,
-                enableEch: useEch,
-                profile: null,
-                mtu: 1280,
-                startupTimeout: TimeSpan.FromSeconds(25),
-                cancellationToken: ct).ConfigureAwait(false);
+            _tunnel = await StartTunnelWithEchFallbackAsync(_identity.Handle, peer, useEch, ct).ConfigureAwait(false);
         }
-        catch (AetherNativeException ex) when (useEch)
+        catch (AetherNativeException ex) when (reusedExistingIdentity)
         {
-            // Fall back cleanly without ECH if the gateway rejects it.
-            VpnLogger.Warn("MASQUE", $"MASQUE tunnel with ECH failed on {peer} ({ex.Message}); retrying without ECH");
-            _onStatus($"Retrying MASQUE tunnel ({peer}) without ECH...");
-            _tunnel = await AetherRawTunnel.StartAsync(
-                identity: _identity.Handle,
-                peer: peer,
-                useHttp2: _config.PreferHttp2,
-                enableEch: false,
-                profile: null,
-                mtu: 1280,
-                startupTimeout: TimeSpan.FromSeconds(25),
-                cancellationToken: ct).ConfigureAwait(false);
+            // Cached identity handle or cert may have gone stale; reopen fresh once and retry.
+            VpnLogger.Warn("MASQUE", $"Tunnel start failed with reused identity ({ex.Message}); reopening identity fresh");
+            await DisconnectAsync().ConfigureAwait(false);
+            var identityPath = Path.Combine(_identityDir, "aether.toml");
+            _identity = await AetherIdentity.OpenAsync(identityPath, _config, ct).ConfigureAwait(false);
+            summary = _identity.Info.Summary;
+            _tunnel = await StartTunnelWithEchFallbackAsync(_identity.Handle, peer, useEch, ct).ConfigureAwait(false);
         }
 
         var info = _tunnel.Info;
@@ -104,6 +112,41 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
         return SessionInfo;
     }
 
+    private async Task<AetherRawTunnel> StartTunnelWithEchFallbackAsync(
+        ulong identityHandle,
+        string peer,
+        bool useEch,
+        CancellationToken ct)
+    {
+        try
+        {
+            return await AetherRawTunnel.StartAsync(
+                identity: identityHandle,
+                peer: peer,
+                useHttp2: _config.PreferHttp2,
+                enableEch: useEch,
+                profile: null,
+                mtu: 1280,
+                startupTimeout: TimeSpan.FromSeconds(25),
+                cancellationToken: ct).ConfigureAwait(false);
+        }
+        catch (AetherNativeException ex) when (useEch)
+        {
+            // Fall back cleanly without ECH if the gateway rejects it.
+            VpnLogger.Warn("MASQUE", $"MASQUE tunnel with ECH failed on {peer} ({ex.Message}); retrying without ECH");
+            _onStatus($"Retrying MASQUE tunnel ({peer}) without ECH...");
+            return await AetherRawTunnel.StartAsync(
+                identity: identityHandle,
+                peer: peer,
+                useHttp2: _config.PreferHttp2,
+                enableEch: false,
+                profile: null,
+                mtu: 1280,
+                startupTimeout: TimeSpan.FromSeconds(25),
+                cancellationToken: ct).ConfigureAwait(false);
+        }
+    }
+
     public int SendPacketFast(byte[] packet, int length)
         => _tunnel?.SendPacketFast(packet, length) ?? -1;
 
@@ -113,21 +156,25 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
     public bool RequestMigration()
         => _tunnel?.RequestMigration() == true;
 
-    public async Task DisconnectAsync()
+    public async Task DisconnectTunnelOnlyAsync()
     {
         var tunnel = Interlocked.Exchange(ref _tunnel, null);
         if (tunnel is not null)
         {
             try { await tunnel.DisposeAsync().ConfigureAwait(false); } catch { }
         }
+        SessionInfo = null;
+    }
+
+    public async Task DisconnectAsync()
+    {
+        await DisconnectTunnelOnlyAsync().ConfigureAwait(false);
 
         var identity = Interlocked.Exchange(ref _identity, null);
         if (identity is not null)
         {
             try { await identity.DisposeAsync().ConfigureAwait(false); } catch { }
         }
-
-        SessionInfo = null;
     }
 
     public async ValueTask DisposeAsync() => await DisconnectAsync().ConfigureAwait(false);

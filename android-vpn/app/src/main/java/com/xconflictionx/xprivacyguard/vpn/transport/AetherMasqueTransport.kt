@@ -139,21 +139,39 @@ class AetherMasqueTransport(
             runCatching { onIdentityOpened(identityInfo) }
 
             // 4. Select and verify a reachable MASQUE edge endpoint
-            val peer = resolveReachablePeer(idHandle, identityInfo)
+            val isZeroTrust = config.normalizedTeam.isNotEmpty() || identityInfo.organization.isNotBlank()
+            val useEch = config.enableEch && !isZeroTrust
+            val peer = resolveReachablePeer(idHandle, identityInfo, useEch)
 
             // 5. Establish the raw-IP MASQUE CONNECT-IP tunnel (HTTP/3 QUIC, or HTTP/2 if configured)
             onStatusUpdate("Establishing MASQUE CONNECT-IP tunnel ($peer)...")
-            val rawPayload = JSONObject().apply {
-                put("peer", peer)
-                put("h2", config.preferHttp2)
-                put("ech", config.enableEch)
-                put("mtu", 1280)
-                put("startup_secs", 25)
+            val startResult = try {
+                val rawPayload = JSONObject().apply {
+                    put("peer", peer)
+                    put("h2", config.preferHttp2)
+                    put("ech", useEch)
+                    put("mtu", 1280)
+                    put("startup_secs", 25)
+                }
+                AetherNative.awaitJob(
+                    AetherNative.nativeRawTunnelStart(idHandle, rawPayload.toString()),
+                    timeoutMs = 35_000L
+                )
+            } catch (e: Exception) {
+                if (!useEch) throw e
+                onStatusUpdate("Retrying MASQUE tunnel ($peer) without ECH...")
+                val fallbackPayload = JSONObject().apply {
+                    put("peer", peer)
+                    put("h2", config.preferHttp2)
+                    put("ech", false)
+                    put("mtu", 1280)
+                    put("startup_secs", 25)
+                }
+                AetherNative.awaitJob(
+                    AetherNative.nativeRawTunnelStart(idHandle, fallbackPayload.toString()),
+                    timeoutMs = 35_000L
+                )
             }
-            val startResult = AetherNative.awaitJob(
-                AetherNative.nativeRawTunnelStart(idHandle, rawPayload.toString()),
-                timeoutMs = 35_000L
-            )
             val tHandle = startResult.optLong("tunnel", 0L)
             check(tHandle > 0L) { "Aether raw MASQUE tunnel did not return a valid handle" }
             tunnelHandle.set(tHandle)
@@ -174,7 +192,8 @@ class AetherMasqueTransport(
 
     private suspend fun resolveReachablePeer(
         idHandle: Long,
-        identityInfo: AetherIdentityInfo
+        identityInfo: AetherIdentityInfo,
+        useEch: Boolean
     ): String {
         val custom = config.customPeerEndpoint.trim()
         if (custom.isNotEmpty()) {
@@ -196,6 +215,7 @@ class AetherMasqueTransport(
         val fastWinner = probeFastestCandidate(
             idHandle = idHandle,
             candidates = candidates.take(5),
+            useEch = useEch,
             timeoutMs = 6_000L
         )
         if (fastWinner != null) {
@@ -210,7 +230,7 @@ class AetherMasqueTransport(
             put("ip", "v4")
             put("profile", "off")
             put("ports", JSONArray(listOf(443, 4500, 500, 1701)))
-            put("ech", config.enableEch)
+            put("ech", useEch)
         }
         val scannedEndpoint = runCatching {
             val scanResult = AetherNative.awaitJob(
@@ -274,6 +294,7 @@ class AetherMasqueTransport(
     private suspend fun probeFastestCandidate(
         idHandle: Long,
         candidates: List<String>,
+        useEch: Boolean,
         timeoutMs: Long
     ): String? {
         if (candidates.isEmpty()) return null
@@ -288,7 +309,7 @@ class AetherMasqueTransport(
                                 put("peer", candidate)
                                 put("transport", "masque")
                                 put("profile", "off")
-                                put("ech", config.enableEch)
+                                put("ech", useEch)
                             }
                             val res = AetherNative.awaitJob(
                                 AetherNative.nativeVerifyStart(idHandle, verifyPayload.toString()),

@@ -33,6 +33,7 @@ data class DnsQuestion(
 
 object PacketInspector {
 
+    private const val PROTO_ICMP = 1
     private const val PROTO_TCP = 6
     private const val PROTO_UDP = 17
 
@@ -792,6 +793,66 @@ object PacketInspector {
         }
         if (transportLen % 2 != 0) {
             sum += (buf[transportOffset + transportLen - 1].toInt() and 0xFF) shl 8
+        }
+        while ((sum ushr 16) != 0L) {
+            sum = (sum and 0xFFFF) + (sum ushr 16)
+        }
+        return (sum.inv() and 0xFFFF).toInt()
+    }
+
+    /**
+     * Builds a minimal 28-byte IPv4 ICMP Echo Request packet for in-tunnel liveness probes and keepalives.
+     */
+    fun buildIcmpEchoRequestV4(
+        srcIpv4: String?,
+        dstIpv4: String,
+        identifier: Int,
+        sequence: Int
+    ): ByteArray? {
+        if (srcIpv4.isNullOrBlank() || dstIpv4.isBlank()) return null
+        val cleanSrc = srcIpv4.trim().substringBefore('/')
+        val srcAddr = runCatching { java.net.InetAddress.getByName(cleanSrc).address }.getOrNull() ?: return null
+        val dstAddr = runCatching { java.net.InetAddress.getByName(dstIpv4.trim()).address }.getOrNull() ?: return null
+        if (srcAddr.size != 4 || dstAddr.size != 4) return null
+
+        val pkt = ByteArray(28)
+        pkt[0] = 0x45.toByte()
+        writeUInt16(pkt, 2, 28)
+        writeUInt16(pkt, 4, sequence and 0xFFFF)
+        pkt[8] = 64
+        pkt[9] = PROTO_ICMP.toByte()
+        System.arraycopy(srcAddr, 0, pkt, 12, 4)
+        System.arraycopy(dstAddr, 0, pkt, 16, 4)
+        writeUInt16(pkt, 10, computeSimpleChecksum(pkt, 0, 20))
+
+        // ICMP Echo Request (type=8, code=0)
+        pkt[20] = 8
+        pkt[21] = 0
+        writeUInt16(pkt, 24, identifier and 0xFFFF)
+        writeUInt16(pkt, 26, sequence and 0xFFFF)
+        writeUInt16(pkt, 22, computeSimpleChecksum(pkt, 20, 8))
+        return pkt
+    }
+
+    fun isIcmpEchoReplyV4(packet: ByteArray, length: Int, identifier: Int): Boolean {
+        if (length < 28 || length > packet.size) return false
+        if (((packet[0].toInt() ushr 4) and 0x0F) != 4) return false
+        val ihl = (packet[0].toInt() and 0x0F) * 4
+        if (ihl < 20 || length < ihl + 8) return false
+        if ((packet[9].toInt() and 0xFF) != PROTO_ICMP) return false
+        if (packet[ihl].toInt() != 0 || packet[ihl + 1].toInt() != 0) return false
+        return readUInt16(packet, ihl + 4) == (identifier and 0xFFFF)
+    }
+
+    private fun computeSimpleChecksum(buf: ByteArray, offset: Int, length: Int): Int {
+        var sum = 0L
+        var i = 0
+        while (i < length - 1) {
+            sum += readUInt16(buf, offset + i)
+            i += 2
+        }
+        if (length % 2 != 0) {
+            sum += (buf[offset + length - 1].toInt() and 0xFF) shl 8
         }
         while ((sum ushr 16) != 0L) {
             sum = (sum and 0xFFFF) + (sum ushr 16)

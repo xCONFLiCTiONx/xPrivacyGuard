@@ -90,6 +90,16 @@ public sealed class WfpFirewallService : IDisposable
                 AddUdpPortPairFilter("xPrivacyGuard DHCPv4 Permit", WfpNative.FwpmLayerAleAuthConnectV4, localPort: 68, remotePort: 67, WfpNative.FwpActionPermit, weight: 14);
                 AddUdpPortPairFilter("xPrivacyGuard DHCPv6 Permit", WfpNative.FwpmLayerAleAuthConnectV6, localPort: 546, remotePort: 547, WfpNative.FwpActionPermit, weight: 14);
 
+                // 2c. During the brief pre-connect bootstrap phase (tunnelLuid == 0), permit UDP/53 so
+                //     Windows DNS Client (Dnscache) can resolve Cloudflare enrollment/auth endpoints
+                //     immediately instead of timing out for 15-24s on public primary DNS servers like 1.1.1.1.
+                //     Removed automatically the moment ApplyPolicy is called with the active tunnelLuid.
+                if (tunnelLuid == 0 && killSwitchEnabled)
+                {
+                    AddUdpRemotePortFilter("xPrivacyGuard Bootstrap DNS V4", WfpNative.FwpmLayerAleAuthConnectV4, remotePort: 53, WfpNative.FwpActionPermit, weight: 14);
+                    AddUdpRemotePortFilter("xPrivacyGuard Bootstrap DNS V6", WfpNative.FwpmLayerAleAuthConnectV6, remotePort: 53, WfpNative.FwpActionPermit, weight: 14);
+                }
+
                 // 3. Permit LAN subnets, link-local (Bluetooth PAN / Wi-Fi Direct), multicast (mDNS/SSDP/CDP),
                 //    and broadcast when LAN bypass is enabled so local devices & Windows Phone Link work directly.
                 if (lanBypassEnabled)
@@ -339,6 +349,26 @@ public sealed class WfpFirewallService : IDisposable
 
     private void AddCatchAllFilter(string name, Guid layer, uint action, byte weight)
         => AddFilterWithConditions(name, layer, action, weight, []);
+
+    private void AddUdpRemotePortFilter(string name, Guid layer, ushort remotePort, uint action, byte weight)
+    {
+        WfpNative.FwpmFilterCondition0[] conditions =
+        [
+            new()
+            {
+                FieldKey = WfpNative.FwpmConditionIpProtocol,
+                MatchType = WfpNative.FwpMatchEqual,
+                ConditionValue = new WfpNative.FwpValue0 { Type = WfpNative.FwpUint8, Uint8 = WfpNative.IpProtoUdp }
+            },
+            new()
+            {
+                FieldKey = WfpNative.FwpmConditionIpRemotePort,
+                MatchType = WfpNative.FwpMatchEqual,
+                ConditionValue = new WfpNative.FwpValue0 { Type = WfpNative.FwpUint16, Uint16 = remotePort }
+            }
+        ];
+        AddFilterWithConditions(name, layer, action, weight, conditions);
+    }
 
     private void AddUdpPortPairFilter(string name, Guid layer, ushort localPort, ushort remotePort, uint action, byte weight)
     {

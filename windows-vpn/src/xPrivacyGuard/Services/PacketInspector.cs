@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace xPrivacyGuard.Services;
@@ -7,6 +9,7 @@ public sealed record DnsQuestion(string QName, ushort QType, ushort QClass, int 
 
 public static class PacketInspector
 {
+    private const byte ProtoIcmp = 1;
     private const byte ProtoUdp = 17;
 
     public static (string QName, byte[] DnsQueryPayload)? ParseOutboundDnsQuery(byte[] packet, int length)
@@ -259,6 +262,48 @@ public static class PacketInspector
             pos += 1 + len;
         }
         return pos;
+    }
+
+    /// <summary>
+    /// Builds a minimal 28-byte IPv4 ICMP Echo Request packet for in-tunnel liveness probes and keepalives.
+    /// </summary>
+    public static byte[]? BuildIcmpEchoRequestV4(string? srcIpv4, string dstIpv4, ushort identifier, ushort sequence)
+    {
+        if (string.IsNullOrWhiteSpace(srcIpv4) || string.IsNullOrWhiteSpace(dstIpv4)) return null;
+        var cleanSrc = srcIpv4.Trim();
+        var slash = cleanSrc.IndexOf('/');
+        if (slash > 0) cleanSrc = cleanSrc[..slash];
+
+        if (!IPAddress.TryParse(cleanSrc, out var src) || src.AddressFamily != AddressFamily.InterNetwork) return null;
+        if (!IPAddress.TryParse(dstIpv4.Trim(), out var dst) || dst.AddressFamily != AddressFamily.InterNetwork) return null;
+
+        var pkt = new byte[28];
+        pkt[0] = 0x45; // IPv4, IHL=5 (20 bytes)
+        BinaryPrimitives.WriteUInt16BigEndian(pkt.AsSpan(2, 2), 28);
+        BinaryPrimitives.WriteUInt16BigEndian(pkt.AsSpan(4, 2), sequence);
+        pkt[8] = 64; // TTL
+        pkt[9] = ProtoIcmp;
+        src.TryWriteBytes(pkt.AsSpan(12, 4), out _);
+        dst.TryWriteBytes(pkt.AsSpan(16, 4), out _);
+        BinaryPrimitives.WriteUInt16BigEndian(pkt.AsSpan(10, 2), ComputeChecksum(pkt, 0, 20));
+
+        // ICMP Echo Request (type=8, code=0)
+        pkt[20] = 8;
+        pkt[21] = 0;
+        BinaryPrimitives.WriteUInt16BigEndian(pkt.AsSpan(24, 2), identifier);
+        BinaryPrimitives.WriteUInt16BigEndian(pkt.AsSpan(26, 2), sequence);
+        BinaryPrimitives.WriteUInt16BigEndian(pkt.AsSpan(22, 2), ComputeChecksum(pkt, 20, 8));
+        return pkt;
+    }
+
+    public static bool IsIcmpEchoReplyV4(byte[] packet, int length, ushort identifier)
+    {
+        if (length < 28 || length > packet.Length) return false;
+        if (((packet[0] >> 4) & 0x0F) != 4) return false;
+        var ihl = (packet[0] & 0x0F) * 4;
+        if (ihl < 20 || length < ihl + 8 || packet[9] != ProtoIcmp) return false;
+        if (packet[ihl] != 0 || packet[ihl + 1] != 0) return false; // Type=0 (Echo Reply), Code=0
+        return BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(ihl + 4, 2)) == identifier;
     }
 
     private static byte[] BuildIpv4UdpReply(byte[] orig, ushort origSrcPort, ushort origDstPort, byte[] udpPayload)

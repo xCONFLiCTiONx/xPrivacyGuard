@@ -234,29 +234,32 @@ public sealed class WintunAdapter : IDisposable
         var (v4Ip, v4Prefix) = ParseCidr(ipv4Cidr, 32);
         var v4Mask = PrefixToMaskV4(v4Prefix);
 
-        // Configure IPv4 address, MTU & low interface metric so Windows prefers Wintun DNS while connected
-        RunNetsh($"interface ipv4 set address name=\"{AdapterName}\" static {v4Ip} {v4Mask} store=active");
-        RunNetsh($"interface ipv4 set subinterface \"{AdapterName}\" mtu={mtu} store=active");
-        RunNetsh($"interface ipv4 set interface \"{AdapterName}\" metric=5 store=active");
+        // Configure IPv4 address, MTU, metric & DNS on Wintun adapter in one batched netsh call
+        var initCmds = new List<string>
+        {
+            $"interface ipv4 set address name=\"{AdapterName}\" static {v4Ip} {v4Mask} store=active",
+            $"interface ipv4 set subinterface \"{AdapterName}\" mtu={mtu} store=active",
+            $"interface ipv4 set interface \"{AdapterName}\" metric=5 store=active"
+        };
 
-        // Configure DNS on Wintun adapter
         if (dnsServers.Count > 0)
         {
-            RunNetsh($"interface ipv4 set dns name=\"{AdapterName}\" static {dnsServers[0]} validate=no");
+            initCmds.Add($"interface ipv4 set dns name=\"{AdapterName}\" static {dnsServers[0]} validate=no");
             for (var i = 1; i < dnsServers.Count; i++)
-                RunNetsh($"interface ipv4 add dns name=\"{AdapterName}\" {dnsServers[i]} index={i + 1} validate=no");
+                initCmds.Add($"interface ipv4 add dns name=\"{AdapterName}\" {dnsServers[i]} index={i + 1} validate=no");
         }
         else
         {
-            RunNetsh($"interface ipv4 set dns name=\"{AdapterName}\" static 1.1.1.1 validate=no");
+            initCmds.Add($"interface ipv4 set dns name=\"{AdapterName}\" static 1.1.1.1 validate=no");
         }
+        RunNetshBatch(initCmds);
 
-        // Configure connection-specific DNS search suffix (e.g. home.xconflictionx.cc) so
-        // Windows resolves single-label LAN hostnames like "xserver" and "router" via DNS.
+        // Configure connection-specific DNS search suffix (e.g. home.xconflictionx.cc) asynchronously
+        // so spawning powershell.exe never adds 1.5-2.5s of blocking latency to tunnel connect/reconnect.
         var cleanSuffix = (dnsSearchDomain ?? "").Trim().Trim('.');
         if (cleanSuffix.Length > 0 && cleanSuffix.All(c => char.IsLetterOrDigit(c) || c == '.' || c == '-'))
         {
-            RunPowerShell($"Set-DnsClient -InterfaceAlias '{AdapterName}' -ConnectionSpecificSuffix '{cleanSuffix}' -ErrorAction SilentlyContinue");
+            _ = Task.Run(() => RunPowerShell($"Set-DnsClient -InterfaceAlias '{AdapterName}' -ConnectionSpecificSuffix '{cleanSuffix}' -ErrorAction SilentlyContinue"));
         }
 
         // Lookup Wintun interface index
@@ -269,49 +272,53 @@ public sealed class WintunAdapter : IDisposable
             }
         }
 
+        var routeCmds = new List<string>();
+
         // 1. Pin Cloudflare MASQUE peer IP via physical gateway BEFORE installing tunnel routes (prevents loop)
         var peerIp = ExtractIpFromEndpoint(peerEndpoint);
         if (!string.IsNullOrEmpty(peerIp) && !string.IsNullOrEmpty(PhysicalGateway) && PhysicalInterfaceIndex > 0)
         {
-            AddRouteV4($"{peerIp}/32", PhysicalGateway, PhysicalInterfaceIndex, 5);
+            QueueRouteV4(routeCmds, $"{peerIp}/32", PhysicalGateway, PhysicalInterfaceIndex, 5);
         }
 
         // 2. Preserve LAN, link-local (Bluetooth PAN / Wi-Fi Direct), multicast (mDNS/SSDP/CDP),
         //    and broadcast routes via the physical interface when LAN bypass is enabled
         if (lanBypass && !string.IsNullOrEmpty(PhysicalGateway) && PhysicalInterfaceIndex > 0)
         {
-            AddRouteV4("192.168.0.0/16", PhysicalGateway, PhysicalInterfaceIndex, 5);
-            AddRouteV4("10.0.0.0/8", PhysicalGateway, PhysicalInterfaceIndex, 5);
-            AddRouteV4("172.16.0.0/12", PhysicalGateway, PhysicalInterfaceIndex, 5);
-            AddRouteV4("169.254.0.0/16", "0.0.0.0", PhysicalInterfaceIndex, 5);
-            AddRouteV4("224.0.0.0/4", "0.0.0.0", PhysicalInterfaceIndex, 5);
-            AddRouteV4("255.255.255.255/32", "0.0.0.0", PhysicalInterfaceIndex, 5);
+            QueueRouteV4(routeCmds, "192.168.0.0/16", PhysicalGateway, PhysicalInterfaceIndex, 5);
+            QueueRouteV4(routeCmds, "10.0.0.0/8", PhysicalGateway, PhysicalInterfaceIndex, 5);
+            QueueRouteV4(routeCmds, "172.16.0.0/12", PhysicalGateway, PhysicalInterfaceIndex, 5);
+            QueueRouteV4(routeCmds, "169.254.0.0/16", "0.0.0.0", PhysicalInterfaceIndex, 5);
+            QueueRouteV4(routeCmds, "224.0.0.0/4", "0.0.0.0", PhysicalInterfaceIndex, 5);
+            QueueRouteV4(routeCmds, "255.255.255.255/32", "0.0.0.0", PhysicalInterfaceIndex, 5);
         }
 
         // 3. Install split-half default routes (0.0.0.0/1 + 128.0.0.0/1) through Wintun
         if (InterfaceIndex > 0)
         {
-            AddRouteV4("0.0.0.0/1", "0.0.0.0", InterfaceIndex, 5);
-            AddRouteV4("128.0.0.0/1", "0.0.0.0", InterfaceIndex, 5);
+            QueueRouteV4(routeCmds, "0.0.0.0/1", "0.0.0.0", InterfaceIndex, 5);
+            QueueRouteV4(routeCmds, "128.0.0.0/1", "0.0.0.0", InterfaceIndex, 5);
         }
 
         if (!string.IsNullOrWhiteSpace(ipv6Cidr))
         {
             var (v6Ip, v6Prefix) = ParseCidr(ipv6Cidr, 128);
-            RunNetsh($"interface ipv6 set address interface=\"{AdapterName}\" address={v6Ip}/{v6Prefix} store=active");
-            RunNetsh($"interface ipv6 set subinterface \"{AdapterName}\" mtu={mtu} store=active");
-            RunNetsh($"interface ipv6 set interface \"{AdapterName}\" metric=5 store=active");
+            routeCmds.Add($"interface ipv6 set address interface=\"{AdapterName}\" address={v6Ip}/{v6Prefix} store=active");
+            routeCmds.Add($"interface ipv6 set subinterface \"{AdapterName}\" mtu={mtu} store=active");
+            routeCmds.Add($"interface ipv6 set interface \"{AdapterName}\" metric=5 store=active");
             if (lanBypass && PhysicalInterfaceIndex > 0)
             {
-                AddRouteV6("fc00::/7", "::", PhysicalInterfaceIndex, 5);
-                AddRouteV6("ff00::/8", "::", PhysicalInterfaceIndex, 5);
+                QueueRouteV6(routeCmds, "fc00::/7", "::", PhysicalInterfaceIndex, 5);
+                QueueRouteV6(routeCmds, "ff00::/8", "::", PhysicalInterfaceIndex, 5);
             }
             if (InterfaceIndex > 0)
             {
-                AddRouteV6("::/1", "::", InterfaceIndex, 5);
-                AddRouteV6("8000::/1", "::", InterfaceIndex, 5);
+                QueueRouteV6(routeCmds, "::/1", "::", InterfaceIndex, 5);
+                QueueRouteV6(routeCmds, "8000::/1", "::", InterfaceIndex, 5);
             }
         }
+
+        RunNetshBatch(routeCmds);
     }
 
     public bool AddDynamicBypassIp(string ipv4)
@@ -367,16 +374,51 @@ public sealed class WintunAdapter : IDisposable
         }
     }
 
+    private void QueueRouteV4(List<string> batch, string prefix, string nextHop, int ifIndex, int metric)
+    {
+        batch.Add($"interface ipv4 add route {prefix} interface={ifIndex} nexthop={nextHop} metric={metric} store=active");
+        lock (_routeLock)
+            _addedRouteCommands.Add($"interface ipv4 delete route {prefix} interface={ifIndex} nexthop={nextHop} store=active");
+    }
+
+    private void QueueRouteV6(List<string> batch, string prefix, string nextHop, int ifIndex, int metric)
+    {
+        batch.Add($"interface ipv6 add route {prefix} interface={ifIndex} nexthop={nextHop} metric={metric} store=active");
+        lock (_routeLock)
+            _addedRouteCommands.Add($"interface ipv6 delete route {prefix} interface={ifIndex} nexthop={nextHop} store=active");
+    }
+
     private void AddRouteV4(string prefix, string nextHop, int ifIndex, int metric)
     {
         RunNetsh($"interface ipv4 add route {prefix} interface={ifIndex} nexthop={nextHop} metric={metric} store=active");
         _addedRouteCommands.Add($"interface ipv4 delete route {prefix} interface={ifIndex} nexthop={nextHop} store=active");
     }
 
-    private void AddRouteV6(string prefix, string nextHop, int ifIndex, int metric)
+    private static void RunNetshBatch(IReadOnlyList<string> commands)
     {
-        RunNetsh($"interface ipv6 add route {prefix} interface={ifIndex} nexthop={nextHop} metric={metric} store=active");
-        _addedRouteCommands.Add($"interface ipv6 delete route {prefix} interface={ifIndex} nexthop={nextHop} store=active");
+        if (commands.Count == 0) return;
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = "netsh.exe",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            if (proc is null) return;
+            var drainOut = proc.StandardOutput.ReadToEndAsync();
+            var drainErr = proc.StandardError.ReadToEndAsync();
+            foreach (var cmd in commands)
+                proc.StandardInput.WriteLine(cmd);
+            proc.StandardInput.WriteLine("bye");
+            proc.StandardInput.Close();
+            proc.WaitForExit(8000);
+            try { Task.WaitAll([drainOut, drainErr], 500); } catch { }
+        }
+        catch { /* Best-effort batched netsh call. */ }
     }
 
     private static void RunNetsh(string args)
@@ -459,8 +501,8 @@ public sealed class WintunAdapter : IDisposable
                 _managedSiteTunnelIp = null;
             }
         }
-        foreach (var deleteCmd in deleteCmds)
-            RunNetsh(deleteCmd);
+        if (deleteCmds.Count > 0)
+            RunNetshBatch(deleteCmds);
 
         if (_session != 0)
         {

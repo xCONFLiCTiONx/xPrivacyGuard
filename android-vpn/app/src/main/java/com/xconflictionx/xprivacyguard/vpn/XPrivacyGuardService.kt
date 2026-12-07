@@ -73,6 +73,7 @@ class XPrivacyGuardService : VpnService() {
         private const val HANDSHAKE_MAX_BACKOFF_MS = 12_000L
         private const val MAX_PENDING_PACKETS = 64
         private const val SCREEN_ON_KEEPALIVE_SEC = 25
+        private const val HEALTH_PROBE_ICMP_ID = 0x5047
 
         internal fun shouldTriggerPhysicalNetworkSwitch(
             triggerSwitch: Boolean,
@@ -158,6 +159,7 @@ class XPrivacyGuardService : VpnService() {
     private val lastTxEpochMs = AtomicLong(0L)
     private val lastRxEpochMs = AtomicLong(0L)
     private val lastHandshakeAttemptEpochMs = AtomicLong(0L)
+    private val healthProbeSeq = AtomicInteger(0)
 
     override fun onCreate() {
         super.onCreate()
@@ -1352,6 +1354,9 @@ class XPrivacyGuardService : VpnService() {
                         val n = createdTransport.receivePacketInto(rxBuf, timeoutMs = 250)
                         if (n > 0) {
                             lastRxEpochMs.set(System.currentTimeMillis())
+                            if (PacketInspector.isIcmpEchoReplyV4(rxBuf, n, HEALTH_PROBE_ICMP_ID)) {
+                                continue
+                            }
                             VpnStateManager.addRxBytes(n)
                             synchronized(tunWriteLock) {
                                 runCatching { tunOut.write(rxBuf, 0, n) }
@@ -1497,7 +1502,7 @@ class XPrivacyGuardService : VpnService() {
                                                     }
                                                     VpnStateManager.addRxBytes(ipUdpReply.size)
                                                 }
-                                            } else {
+                                            } else if (!ZeroTrustDnsConfig.isLocalLanHostname(action.targetHost)) {
                                                 val rc = createdTransport.sendPacketFast(reqCopy, reqCopy.size)
                                                 if (rc == 0) {
                                                     lastTxEpochMs.set(System.currentTimeMillis())
@@ -1575,11 +1580,8 @@ class XPrivacyGuardService : VpnService() {
         masqueWatchdogJob = serviceScope.launch(Dispatchers.IO) {
             var staleProbeCount = 0
             while (isActive && !tunnelDied.get() && tunnelGeneration.get() == gen) {
-                if (!isScreenInteractive.get()) {
-                    delay(45_000L)
-                    continue
-                }
-                delay(15_000L)
+                val intervalMs = if (isScreenInteractive.get()) 15_000L else 45_000L
+                delay(intervalMs)
                 if (!isActive || tunnelDied.get() || tunnelGeneration.get() != gen) break
                 if (!hasPhysicalNetwork.get()) continue
 
@@ -1593,11 +1595,40 @@ class XPrivacyGuardService : VpnService() {
                 val now = System.currentTimeMillis()
                 val txTs = lastTxEpochMs.get()
                 val rxTs = lastRxEpochMs.get()
-                // Detect silent NAT blackhole: outbound packets sent recently, zero downlink for >30s
-                if (txTs > rxTs && now - rxTs > 30_000L && now - txTs < 25_000L) {
+                val assignedIpv4 = transport.sessionInfo?.ipv4
+
+                // Periodic idle keepalive (every >=25s without downlink) keeps NAT & Cloudflare edge alive
+                // and proactively verifies the tunnel before any false-positive stall trigger.
+                if (now - rxTs >= 25_000L && !assignedIpv4.isNullOrBlank()) {
+                    val probe = PacketInspector.buildIcmpEchoRequestV4(
+                        srcIpv4 = assignedIpv4,
+                        dstIpv4 = "1.1.1.1",
+                        identifier = HEALTH_PROBE_ICMP_ID,
+                        sequence = healthProbeSeq.incrementAndGet()
+                    )
+                    if (probe != null) {
+                        val beforeProbeRx = lastRxEpochMs.get()
+                        if (transport.sendPacketFast(probe, probe.size) == 0) {
+                            delay(4_000L)
+                            if (!isActive || tunnelDied.get() || tunnelGeneration.get() != gen) break
+                            if (lastRxEpochMs.get() > beforeProbeRx) {
+                                // Probe reply arrived — tunnel is confirmed healthy!
+                                staleProbeCount = 0
+                                continue
+                            }
+                        }
+                    }
+                }
+
+                // Only treat as stalled if outbound traffic (or our probe) has had zero downlink response
+                val afterRx = lastRxEpochMs.get()
+                if (txTs > afterRx && System.currentTimeMillis() - afterRx > 25_000L) {
                     staleProbeCount++
-                    val migrated = runCatching { transport.migrateNetwork() }.getOrDefault(false)
-                    if (!migrated || staleProbeCount >= 2) {
+                    val isH2 = transport.sessionInfo?.carrier.equals("h2", ignoreCase = true)
+                    if (!isH2) {
+                        runCatching { transport.migrateNetwork() }
+                    }
+                    if (staleProbeCount >= 2) {
                         if (tunnelDied.compareAndSet(false, true) && tunnelGeneration.get() == gen) {
                             startVpnTunnel()
                         }
