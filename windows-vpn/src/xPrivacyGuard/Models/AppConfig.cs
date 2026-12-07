@@ -145,12 +145,30 @@ public sealed class ZeroTrustDnsConfig
         return $"https://{raw}/dns-query";
     }
 
+    private static readonly string[] LocalLanSuffixes =
+        [".lan", ".local", ".home.arpa", ".localdomain", ".internal"];
+
+    public static bool IsLocalLanHostname(string hostname)
+    {
+        var host = hostname.Trim().Trim('.').ToLowerInvariant();
+        if (host.Length == 0) return false;
+        if (!host.Contains('.')) return true;
+        foreach (var suffix in LocalLanSuffixes)
+        {
+            if (host.EndsWith(suffix, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
     public bool MatchesPrivateDomain(string hostname)
     {
         var domain = PrivateDomain.Trim().Trim('.').ToLowerInvariant();
         var host = hostname.Trim().Trim('.').ToLowerInvariant();
         return domain.Length > 0 && (host == domain || host.EndsWith("." + domain, StringComparison.Ordinal));
     }
+
+    public bool ShouldResolveLocally(string hostname) =>
+        MatchesPrivateDomain(hostname) || IsLocalLanHostname(hostname);
 
     public string ActiveModeSummary()
     {

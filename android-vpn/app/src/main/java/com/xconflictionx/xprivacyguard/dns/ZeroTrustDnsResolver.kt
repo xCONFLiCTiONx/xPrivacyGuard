@@ -359,7 +359,9 @@ object ZeroTrustDnsResolver {
         val privateServerDirectWifi = privateServerIp.isNotEmpty() &&
             isDirectlyReachableOnWifi(context, privateServerIp, preferredNetwork)
 
-        if (queryName != null && config.isPrivateDnsConfigured && config.matchesPrivateDomain(queryName)) {
+        val isLocalOnly = queryName != null && ZeroTrustDnsConfig.isLocalLanHostname(queryName)
+
+        if (queryName != null && (isLocalOnly || (config.isPrivateDnsConfigured && config.matchesPrivateDomain(queryName)))) {
             if (privateServerIp.isNotEmpty()) {
                 // On Home Wi-Fi, query the local DNS server directly over Wi-Fi (bypassing Cloudflare).
                 // On Cellular / away networks, query through the VPN tunnel.
@@ -374,7 +376,7 @@ object ZeroTrustDnsResolver {
                         protectSocket = primaryProtect,
                         preferredNetwork = if (primaryProtect) preferredNetwork else null
                     )
-                }.getOrNull() ?: if (privateServerDirectWifi && vpnService != null) {
+                }.getOrNull() ?: if (privateServerDirectWifi && vpnService != null && !isLocalOnly) {
                     runCatching {
                         queryUdpDns(
                             serverIp = privateServerIp,
@@ -392,6 +394,9 @@ object ZeroTrustDnsResolver {
                     putCachedDnsResponse(cacheKey, privateReply!!)
                     return privateReply
                 }
+                if (isLocalOnly && privateReply != null) {
+                    return privateReply
+                }
             }
 
             // Also check any private LAN DNS servers in WireGuard config (e.g. local router DNS)
@@ -407,7 +412,8 @@ object ZeroTrustDnsResolver {
                         dnsQueryPayload = dnsQueryPayload,
                         vpnService = vpnService,
                         timeoutMs = 1500,
-                        protectSocket = false
+                        protectSocket = isLocalOnly || privateServerDirectWifi,
+                        preferredNetwork = if (isLocalOnly || privateServerDirectWifi) preferredNetwork else null
                     )
                 }.getOrNull()
                 if (hasPositiveDnsAnswer(lanReply)) {
@@ -416,6 +422,9 @@ object ZeroTrustDnsResolver {
                     return lanReply
                 }
             }
+
+            // Never leak local-only hostnames (single-label, .lan, .local, .home.arpa) to Cloudflare Zero Trust.
+            if (isLocalOnly) return null
 
             // Synthesize a direct resolution to privateDnsServer for privateDomain hosts
             val syntheticReply = buildSyntheticPrivateDomainResponse(dnsQueryPayload, privateServerIp)

@@ -29,7 +29,14 @@ public sealed class WintunAdapter : IDisposable
     public string? PhysicalGateway { get; private set; }
     public int PhysicalInterfaceIndex { get; private set; }
 
-    public void Open(string ipv4Cidr, string? ipv6Cidr, int mtu, string peerEndpoint, bool lanBypass, IReadOnlyList<string> dnsServers)
+    public void Open(
+        string ipv4Cidr,
+        string? ipv6Cidr,
+        int mtu,
+        string peerEndpoint,
+        bool lanBypass,
+        IReadOnlyList<string> dnsServers,
+        string? dnsSearchDomain = null)
     {
         var guid = AdapterGuid;
         _adapter = WintunNative.WintunOpenAdapter(AdapterName);
@@ -63,7 +70,7 @@ public sealed class WintunAdapter : IDisposable
             throw new InvalidOperationException("No active physical network interface with an IPv4 gateway is available yet.");
         }
 
-        ConfigureInterface(ipv4Cidr, ipv6Cidr, mtu, peerEndpoint, lanBypass, dnsServers);
+        ConfigureInterface(ipv4Cidr, ipv6Cidr, mtu, peerEndpoint, lanBypass, dnsServers, dnsSearchDomain);
     }
 
     public int ReceivePacket(byte[] buffer, uint timeoutMs = 200)
@@ -200,7 +207,8 @@ public sealed class WintunAdapter : IDisposable
         int mtu,
         string peerEndpoint,
         bool lanBypass,
-        IReadOnlyList<string> dnsServers)
+        IReadOnlyList<string> dnsServers,
+        string? dnsSearchDomain)
     {
         var (v4Ip, v4Prefix) = ParseCidr(ipv4Cidr, 32);
         var v4Mask = PrefixToMaskV4(v4Prefix);
@@ -219,6 +227,14 @@ public sealed class WintunAdapter : IDisposable
         else
         {
             RunNetsh($"interface ipv4 set dns name=\"{AdapterName}\" static 1.1.1.1 validate=no");
+        }
+
+        // Configure connection-specific DNS search suffix (e.g. home.xconflictionx.cc) so
+        // Windows resolves single-label LAN hostnames like "xserver" and "router" via DNS.
+        var cleanSuffix = (dnsSearchDomain ?? "").Trim().Trim('.');
+        if (cleanSuffix.Length > 0 && cleanSuffix.All(c => char.IsLetterOrDigit(c) || c == '.' || c == '-'))
+        {
+            RunPowerShell($"Set-DnsClient -InterfaceAlias '{AdapterName}' -ConnectionSpecificSuffix '{cleanSuffix}' -ErrorAction SilentlyContinue");
         }
 
         // Lookup Wintun interface index
@@ -264,6 +280,7 @@ public sealed class WintunAdapter : IDisposable
             RunNetsh($"interface ipv6 set subinterface \"{AdapterName}\" mtu={mtu} store=active");
             if (lanBypass && PhysicalInterfaceIndex > 0)
             {
+                AddRouteV6("fc00::/7", "::", PhysicalInterfaceIndex, 5);
                 AddRouteV6("ff00::/8", "::", PhysicalInterfaceIndex, 5);
             }
             if (InterfaceIndex > 0)
@@ -355,6 +372,24 @@ public sealed class WintunAdapter : IDisposable
             proc?.WaitForExit(5000);
         }
         catch { /* Best-effort netsh call. */ }
+    }
+
+    private static void RunPowerShell(string command)
+    {
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"{command}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            proc?.WaitForExit(5000);
+        }
+        catch { /* Best-effort PowerShell call. */ }
     }
 
     private static (string Ip, int Prefix) ParseCidr(string cidr, int defaultPrefix)

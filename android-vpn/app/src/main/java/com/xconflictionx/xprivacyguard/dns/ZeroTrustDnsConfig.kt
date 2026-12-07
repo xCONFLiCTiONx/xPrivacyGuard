@@ -60,6 +60,17 @@ data class ZeroTrustDnsConfig(
         return domain.isNotEmpty() && (host == domain || host.endsWith(".$domain"))
     }
 
+    companion object {
+        private val LOCAL_LAN_SUFFIXES = listOf(".lan", ".local", ".home.arpa", ".localdomain", ".internal")
+
+        fun isLocalLanHostname(hostname: String): Boolean {
+            val host = hostname.trim().trimEnd('.').lowercase(Locale.ROOT)
+            if (host.isEmpty()) return false
+            if (!host.contains('.')) return true
+            return LOCAL_LAN_SUFFIXES.any { host.endsWith(it) }
+        }
+    }
+
     fun activeModeSummary(): String {
         if (isPrivateDnsConfigured) return "Split DNS (${privateDomain.trim()})"
         if (!isCustomConfigured) return "WireGuard DNS"

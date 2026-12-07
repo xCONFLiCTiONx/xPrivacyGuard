@@ -226,7 +226,8 @@ public sealed class VpnEngineService : IAsyncDisposable
             mtu: session.Mtu,
             peerEndpoint: session.Peer,
             lanBypass: settings.LanBypassEnabled,
-            dnsServers: dnsServers);
+            dnsServers: dnsServers,
+            dnsSearchDomain: settings.ZeroTrustDns.PrivateDomain);
         VpnLogger.Info("WINTUN", $"Adapter ready: luid=0x{_wintun.InterfaceLuid:X}, ifIndex={_wintun.InterfaceIndex}, physGw={_wintun.PhysicalGateway}, physIfIndex={_wintun.PhysicalInterfaceIndex}");
 
         _wfp.ApplyPolicy(
@@ -561,7 +562,14 @@ public sealed class VpnEngineService : IAsyncDisposable
     private void OutboundPump(WintunAdapter wintun, AetherMasqueTransport transport, AppSettings settings, CancellationToken ct)
     {
         var buf = new byte[65535];
-        var hasPrivateDns = settings.ZeroTrustDns.IsPrivateDnsConfigured && IsPrivateLanIp(settings.ZeroTrustDns.PrivateDnsServer);
+        var localDnsServer = !string.IsNullOrWhiteSpace(settings.ZeroTrustDns.PrivateDnsServer)
+                             && IsPrivateLanIp(settings.ZeroTrustDns.PrivateDnsServer)
+            ? settings.ZeroTrustDns.PrivateDnsServer.Trim()
+            : (settings.LanBypassEnabled
+               && !string.IsNullOrWhiteSpace(wintun.PhysicalGateway)
+               && IsPrivateLanIp(wintun.PhysicalGateway)
+                ? wintun.PhysicalGateway
+                : null);
 
         while (!ct.IsCancellationRequested)
         {
@@ -573,39 +581,46 @@ public sealed class VpnEngineService : IAsyncDisposable
                 continue;
             }
 
-            // Optional Private LAN Split-DNS (e.g. internal.example.com -> local DNS server on LAN)
-            if (hasPrivateDns)
+            // Local LAN & Private Split-DNS (never send local hostnames like xserver/router/*.lan out to Zero Trust)
+            if (localDnsServer is not null)
             {
                 var dnsQ = PacketInspector.ParseOutboundDnsQuery(buf, len);
-                if (dnsQ is not null
-                    && settings.ZeroTrustDns.MatchesPrivateDomain(dnsQ.Value.QName)
-                    && _privateDnsConcurrency.Wait(0))
+                if (dnsQ is not null)
                 {
-                    var origCopy = new byte[len];
-                    Buffer.BlockCopy(buf, 0, origCopy, 0, len);
-                    var qname = dnsQ.Value.QName;
-                    var dnsPayload = dnsQ.Value.DnsQueryPayload;
-                    _ = Task.Run(async () =>
+                    var isLocalOnly = ZeroTrustDnsConfig.IsLocalLanHostname(dnsQ.Value.QName);
+                    var isPrivateDomain = settings.ZeroTrustDns.IsPrivateDnsConfigured
+                                          && settings.ZeroTrustDns.MatchesPrivateDomain(dnsQ.Value.QName);
+                    if ((isLocalOnly || isPrivateDomain) && _privateDnsConcurrency.Wait(0))
                     {
-                        try
+                        var origCopy = new byte[len];
+                        Buffer.BlockCopy(buf, 0, origCopy, 0, len);
+                        var dnsPayload = dnsQ.Value.DnsQueryPayload;
+                        var serverIp = localDnsServer;
+                        _ = Task.Run(async () =>
                         {
-                            var dnsResp = await _dnsResolver.ResolveWireQueryAsync(
-                                dnsPayload, qname, settings.ZeroTrustDns, ct).ConfigureAwait(false);
-                            if (dnsResp is not null)
+                            try
                             {
-                                var replyPkt = PacketInspector.BuildDnsReplyFromUpstream(origCopy, origCopy.Length, dnsResp);
-                                if (replyPkt is not null) wintun.SendPacket(replyPkt, replyPkt.Length);
-                                return;
+                                var dnsResp = await _dnsResolver.ResolveLocalQueryAsync(
+                                    dnsPayload, serverIp, ct).ConfigureAwait(false);
+                                if (dnsResp is not null)
+                                {
+                                    var replyPkt = PacketInspector.BuildDnsReplyFromUpstream(origCopy, origCopy.Length, dnsResp);
+                                    if (replyPkt is not null) wintun.SendPacket(replyPkt, replyPkt.Length);
+                                    return;
+                                }
                             }
-                        }
-                        catch { }
-                        finally
-                        {
-                            _privateDnsConcurrency.Release();
-                        }
-                        transport.SendPacketFast(origCopy, origCopy.Length);
-                    }, ct);
-                    continue;
+                            catch { }
+                            finally
+                            {
+                                _privateDnsConcurrency.Release();
+                            }
+                            if (!isLocalOnly)
+                            {
+                                transport.SendPacketFast(origCopy, origCopy.Length);
+                            }
+                        }, ct);
+                        continue;
+                    }
                 }
             }
 

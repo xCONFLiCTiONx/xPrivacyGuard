@@ -13,18 +13,33 @@ public sealed class ZeroTrustDnsResolver
         Timeout = TimeSpan.FromSeconds(5)
     };
 
+    public async Task<byte[]?> ResolveLocalQueryAsync(
+        byte[] dnsQueryPayload,
+        string localDnsServer,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(localDnsServer)) return null;
+        return await QueryUdpAsync(localDnsServer.Trim(), dnsQueryPayload, ct).ConfigureAwait(false);
+    }
+
     public async Task<byte[]?> ResolveWireQueryAsync(
         byte[] dnsQueryPayload,
         string qname,
         ZeroTrustDnsConfig config,
         CancellationToken ct = default)
     {
-        // 1. Split / Private DNS (e.g. *.internal.example.com -> local DNS server)
-        if (config.IsPrivateDnsConfigured && config.MatchesPrivateDomain(qname))
+        var isLocalOnly = ZeroTrustDnsConfig.IsLocalLanHostname(qname);
+
+        // 1. Split / Private DNS (e.g. *.internal.example.com or local hostnames -> local DNS server)
+        if ((config.IsPrivateDnsConfigured && config.MatchesPrivateDomain(qname))
+            || (isLocalOnly && !string.IsNullOrWhiteSpace(config.PrivateDnsServer)))
         {
             var privateResp = await QueryUdpAsync(config.PrivateDnsServer.Trim(), dnsQueryPayload, ct).ConfigureAwait(false);
             if (privateResp is not null) return privateResp;
+            if (isLocalOnly) return null;
         }
+
+        if (isLocalOnly) return null;
 
         // 2. Cloudflare Zero Trust DoH endpoint if configured
         var dohUrl = config.NormalizedDohUrl();
