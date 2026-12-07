@@ -703,7 +703,7 @@ private fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = 16.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -829,17 +829,19 @@ private fun HomeScreen(
 
             // Minimal futuristic protocol + Call Shield indicator pills at bottom
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .clip(RoundedCornerShape(999.dp))
                         .background(AgSurface)
                         .border(1.dp, AgBorder, RoundedCornerShape(999.dp))
                         .clickable { onOpenTunnel() }
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -847,21 +849,27 @@ private fun HomeScreen(
                             .clip(CircleShape)
                             .background(if (isConnected) CfOrange else AgTextMuted)
                     )
-                    Spacer(modifier = Modifier.width(7.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = transportLabel,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = AgTextSecondary
+                        color = AgTextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (state.isAlwaysOnActive) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "• ALWAYS-ON",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = CfOrange,
-                            letterSpacing = 0.8.sp
+                            letterSpacing = 0.5.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -878,7 +886,7 @@ private fun HomeScreen(
                         .background(AgSurface)
                         .border(1.dp, AgBorder, RoundedCornerShape(999.dp))
                         .clickable { onOpenCallGuard() }
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -886,12 +894,14 @@ private fun HomeScreen(
                             .clip(CircleShape)
                             .background(csDotColor)
                     )
-                    Spacer(modifier = Modifier.width(7.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (callShieldBlockedCount > 0) "Calls ($callShieldBlockedCount)" else "Call Shield",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = AgTextSecondary
+                        color = AgTextSecondary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
