@@ -246,7 +246,25 @@ public sealed class SplitTunnelConfig
         ["music.apple.com", "amp-api.music.apple.com", "audio-ssl.itunes.apple.com", "aod-ssl.itunes.apple.com", "mvod.itunes.apple.com", "fitness.apple.com", "arcade.apple.com", "itunes.apple.com", "mzstatic.com"];
 
     private static readonly string[] SpotifyDomains =
-        ["spotify.com", "scdn.co", "spotifycdn.com", "spoti.fi", "audio-ak-spotify-com.akamaized.net"];
+    [
+        "spotify.com", "scdn.co", "spotifycdn.com", "spoti.fi",
+        "audio-ak-spotify-com.akamaized.net", "audio4-ak-spotify-com.akamaized.net",
+        "heads-ak-spotify-com.akamaized.net", "audio-akp-quic-spotify-com.akamaized.net",
+        "spotify-com.akamaized.net", "spotify.map.fastly.net", "spotify.map.fastlylb.net"
+    ];
+
+    private static readonly string[] SpotifyPreResolveHosts =
+    [
+        "api.spotify.com", "spclient.wg.spotify.com", "apresolve.spotify.com",
+        "dealer.spotify.com", "login5.spotify.com", "open.spotify.com",
+        "exp.wg.spotify.com", "xpui.app.spotify.com",
+        "gue1-spclient.spotify.com", "gue1-dealer.g2.spotify.com",
+        "gew1-spclient.spotify.com", "guc3-spclient.spotify.com",
+        "ap-gue1.spotify.com", "ap-guc3.spotify.com",
+        "audio-fa.scdn.co", "i.scdn.co", "pl.scdn.co", "mosaic.scdn.co",
+        "audio-ak-spotify-com.akamaized.net", "audio4-ak-spotify-com.akamaized.net",
+        "heads-ak-spotify-com.akamaized.net"
+    ];
 
     private static readonly string[] PeacockDomains =
         ["peacocktv.com", "nbcuni.com", "nbcudigitaladops.com", "peacock.com"];
@@ -332,6 +350,12 @@ public sealed class SplitTunnelConfig
         {
             var spotifyExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Spotify", "Spotify.exe");
             if (File.Exists(spotifyExe)) set.Add(spotifyExe);
+
+            var localSpotifyExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Spotify", "Spotify.exe");
+            if (File.Exists(localSpotifyExe)) set.Add(localSpotifyExe);
+
+            AddDiscoveredExecutables(set, @"C:\Program Files\WindowsApps", "SpotifyAB.SpotifyMusic_*",
+                "Spotify.exe", "SpotifyLauncher.exe");
         }
 
         if (BypassGamingClients)
@@ -376,26 +400,64 @@ public sealed class SplitTunnelConfig
         return set;
     }
 
+    public IReadOnlyList<string> GetPreResolveSplitTunnelHosts()
+    {
+        var list = new List<string>();
+        if (BypassSpotify) list.AddRange(SpotifyPreResolveHosts);
+        return list;
+    }
+
     private static void AddDiscoveredExecutables(
         HashSet<string> target,
         string rootDir,
         string folderPattern,
         params string[] exeNames)
     {
+        // 1. Direct filesystem enumeration (works for SystemApps and readable folders)
         try
         {
-            if (!Directory.Exists(rootDir)) return;
-            foreach (var dir in Directory.EnumerateDirectories(rootDir, folderPattern))
+            if (Directory.Exists(rootDir))
             {
-                foreach (var exeName in exeNames)
+                foreach (var dir in Directory.EnumerateDirectories(rootDir, folderPattern))
                 {
-                    var fullPath = Path.Combine(dir, exeName);
-                    if (File.Exists(fullPath))
-                        target.Add(fullPath);
+                    foreach (var exeName in exeNames)
+                    {
+                        var fullPath = Path.Combine(dir, exeName);
+                        if (File.Exists(fullPath))
+                            target.Add(fullPath);
+                    }
                 }
             }
         }
-        catch { /* Best-effort discovery for WindowsApps / SystemApps. */ }
+        catch { /* WindowsApps often denies parent directory listing even when elevated. */ }
+
+        // 2. Registry AppModel fallback for MSIX / Microsoft Store packages in WindowsApps
+        if (rootDir.EndsWith("WindowsApps", StringComparison.OrdinalIgnoreCase))
+        {
+            var prefix = folderPattern.TrimEnd('*');
+            try
+            {
+                using var hkcuKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
+                if (hkcuKey is not null)
+                {
+                    foreach (var subName in hkcuKey.GetSubKeyNames())
+                    {
+                        if (!subName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                        using var pkgKey = hkcuKey.OpenSubKey(subName);
+                        var pkgRoot = pkgKey?.GetValue("PackageRootFolder") as string;
+                        if (string.IsNullOrWhiteSpace(pkgRoot)) continue;
+                        foreach (var exeName in exeNames)
+                        {
+                            var fullPath = Path.Combine(pkgRoot, exeName);
+                            if (File.Exists(fullPath))
+                                target.Add(fullPath);
+                        }
+                    }
+                }
+            }
+            catch { /* Best-effort registry discovery. */ }
+        }
     }
 
     private HashSet<string>? _cachedExcludedDomains;

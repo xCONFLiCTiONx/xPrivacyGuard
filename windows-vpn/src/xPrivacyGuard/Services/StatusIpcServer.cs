@@ -74,13 +74,23 @@ public sealed class StatusIpcServer : IDisposable
 
                 var json = JsonSerializer.Serialize(payload, JsonOpts) + "\n";
                 var bytes = Encoding.UTF8.GetBytes(json);
-                await server.WriteAsync(bytes, ct).ConfigureAwait(false);
-                await server.FlushAsync(ct).ConfigureAwait(false);
-                try { server.WaitForPipeDrain(); } catch { }
+                try
+                {
+                    await server.WriteAsync(bytes, ct).ConfigureAwait(false);
+                    await server.FlushAsync(ct).ConfigureAwait(false);
+                }
+                catch (IOException)
+                {
+                    // Client closed the pipe after reading the status payload — normal for one-shot IPC polling.
+                }
             }
             catch (OperationCanceledException)
             {
                 break;
+            }
+            catch (IOException)
+            {
+                // Transient client disconnect before write completed — ignore quietly.
             }
             catch (Exception ex)
             {

@@ -430,12 +430,17 @@ public sealed class VpnEngineService : IAsyncDisposable
             {
                 await foreach (var ip in bypassIpChannel.Reader.ReadAllAsync(pumpCt).ConfigureAwait(false))
                 {
-                    if (wintun.AddDynamicBypassIp(ip))
-                        _wfp.PermitDynamicBypassIpv4(ip);
+                    // Always permit in WFP BEFORE adding the physical /32 route so KillSwitch never drops packets.
+                    _wfp.PermitDynamicBypassIpv4(ip);
+                    wintun.AddDynamicBypassIp(ip);
                 }
             }
             catch (OperationCanceledException) { }
         }, pumpCt);
+
+        // Proactively resolve and install direct routes for core split-tunneled services (e.g. Spotify)
+        // so apps work immediately even when Windows uses cached DNS or DoH.
+        _ = Task.Run(() => PreResolveSplitTunnelHostsAsync(settings, bypassIpChannel.Writer, pumpCt), pumpCt);
 
         var outboundTask = Task.Run(() => OutboundPump(wintun, transport, settings, pumpCt), pumpCt);
         var inboundTask = Task.Run(() => InboundPump(wintun, transport, settings, bypassIpChannel.Writer, pumpCt), pumpCt);
@@ -699,15 +704,65 @@ public sealed class VpnEngineService : IAsyncDisposable
             var dnsAns = PacketInspector.ParseInboundDnsResponse(buf, len);
             if (dnsAns is not null && settings.SplitTunnel.IsDomainExcluded(dnsAns.Value.QName))
             {
-                Interlocked.Increment(ref _bypassCount);
-                RecordLog("SPLIT", dnsAns.Value.QName, false, "SPLIT_BYPASS", $"Direct route ({dnsAns.Value.Ipv4Answers.Count} IP)");
-                foreach (var ip in dnsAns.Value.Ipv4Answers)
-                    bypassIpWriter.TryWrite(ip);
+                if (dnsAns.Value.Ipv4Answers.Count > 0)
+                {
+                    Interlocked.Increment(ref _bypassCount);
+                    RecordLog("SPLIT", dnsAns.Value.QName, false, "SPLIT_BYPASS", $"Direct route ({dnsAns.Value.Ipv4Answers.Count} IP)");
+                    foreach (var ip in dnsAns.Value.Ipv4Answers)
+                    {
+                        _wfp.PermitDynamicBypassIpv4(ip);
+                        bypassIpWriter.TryWrite(ip);
+                    }
+                }
+                else if (dnsAns.Value.QType == 28 && !wintun.HasPhysicalIpv6Gateway)
+                {
+                    // On IPv4-only LANs, suppress AAAA for split-tunneled domains so apps use their direct IPv4 bypass cleanly.
+                    var noData = PacketInspector.BuildNoDataFromInboundDnsResponse(buf, len);
+                    if (noData is not null)
+                    {
+                        if (wintun.SendPacket(noData, noData.Length))
+                            Interlocked.Add(ref _rxBytes, noData.Length);
+                        continue;
+                    }
+                }
             }
 
             if (wintun.SendPacket(buf, len))
                 Interlocked.Add(ref _rxBytes, len);
         }
+    }
+
+    private async Task PreResolveSplitTunnelHostsAsync(
+        AppSettings settings,
+        ChannelWriter<string> bypassIpWriter,
+        CancellationToken ct)
+    {
+        var hosts = settings.SplitTunnel.GetPreResolveSplitTunnelHosts();
+        if (hosts.Count == 0) return;
+
+        var added = 0;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var host in hosts)
+        {
+            if (ct.IsCancellationRequested) break;
+            try
+            {
+                var addrs = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, ct).ConfigureAwait(false);
+                foreach (var addr in addrs)
+                {
+                    var ip = addr.ToString();
+                    if (seen.Add(ip))
+                    {
+                        _wfp.PermitDynamicBypassIpv4(ip);
+                        bypassIpWriter.TryWrite(ip);
+                        added++;
+                    }
+                }
+            }
+            catch { /* Best-effort pre-resolution. */ }
+        }
+        if (added > 0)
+            VpnLogger.Info("SPLIT", $"Pre-resolved {added} direct bypass IPv4 route(s) for {hosts.Count} split-tunnel host(s)");
     }
 
     private static bool IsPrivateLanIp(string rawIp)

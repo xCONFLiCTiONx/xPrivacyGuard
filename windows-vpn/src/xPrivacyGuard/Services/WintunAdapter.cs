@@ -28,6 +28,7 @@ public sealed class WintunAdapter : IDisposable
     public int InterfaceIndex { get; private set; }
     public string? PhysicalGateway { get; private set; }
     public int PhysicalInterfaceIndex { get; private set; }
+    public bool HasPhysicalIpv6Gateway { get; private set; }
 
     public void Open(
         string ipv4Cidr,
@@ -193,12 +194,32 @@ public sealed class WintunAdapter : IDisposable
         {
             PhysicalGateway = gw;
             PhysicalInterfaceIndex = ifIndex;
+            HasPhysicalIpv6Gateway = CheckPhysicalIpv6Gateway(ifIndex);
         }
         else
         {
             PhysicalGateway = null;
             PhysicalInterfaceIndex = 0;
+            HasPhysicalIpv6Gateway = false;
         }
+    }
+
+    private static bool CheckPhysicalIpv6Gateway(int physIfIndex)
+    {
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                var props = nic.GetIPProperties();
+                if (props.GetIPv4Properties()?.Index != physIfIndex) continue;
+                return props.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == AddressFamily.InterNetworkV6
+                    && !IPAddress.IPv6Any.Equals(g.Address));
+            }
+        }
+        catch { }
+        return false;
     }
 
     private void ConfigureInterface(
@@ -213,9 +234,10 @@ public sealed class WintunAdapter : IDisposable
         var (v4Ip, v4Prefix) = ParseCidr(ipv4Cidr, 32);
         var v4Mask = PrefixToMaskV4(v4Prefix);
 
-        // Configure IPv4 address & MTU on Wintun adapter
+        // Configure IPv4 address, MTU & low interface metric so Windows prefers Wintun DNS while connected
         RunNetsh($"interface ipv4 set address name=\"{AdapterName}\" static {v4Ip} {v4Mask} store=active");
         RunNetsh($"interface ipv4 set subinterface \"{AdapterName}\" mtu={mtu} store=active");
+        RunNetsh($"interface ipv4 set interface \"{AdapterName}\" metric=5 store=active");
 
         // Configure DNS on Wintun adapter
         if (dnsServers.Count > 0)
@@ -278,6 +300,7 @@ public sealed class WintunAdapter : IDisposable
             var (v6Ip, v6Prefix) = ParseCidr(ipv6Cidr, 128);
             RunNetsh($"interface ipv6 set address interface=\"{AdapterName}\" address={v6Ip}/{v6Prefix} store=active");
             RunNetsh($"interface ipv6 set subinterface \"{AdapterName}\" mtu={mtu} store=active");
+            RunNetsh($"interface ipv6 set interface \"{AdapterName}\" metric=5 store=active");
             if (lanBypass && PhysicalInterfaceIndex > 0)
             {
                 AddRouteV6("fc00::/7", "::", PhysicalInterfaceIndex, 5);

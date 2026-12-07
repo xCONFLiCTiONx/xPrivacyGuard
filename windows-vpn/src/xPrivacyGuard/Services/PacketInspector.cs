@@ -49,7 +49,7 @@ public static class PacketInspector
         }
     }
 
-    public static (string QName, List<string> Ipv4Answers)? ParseInboundDnsResponse(byte[] packet, int length)
+    public static (string QName, ushort QType, List<string> Ipv4Answers)? ParseInboundDnsResponse(byte[] packet, int length)
     {
         if (length < 40 || length > packet.Length) return null;
         try
@@ -83,7 +83,88 @@ public static class PacketInspector
             var dnsPayload = new byte[dnsLen];
             Buffer.BlockCopy(packet, dnsOffset, dnsPayload, 0, dnsLen);
             var ips = ExtractIpv4AnswersFromDnsResponse(dnsPayload);
-            return ips.Count > 0 ? (q.QName, ips) : null;
+            return (ips.Count > 0 || q.QType == 28) ? (q.QName, q.QType, ips) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Rewrites an inbound UDP/53 DNS response packet into a clean NODATA response (0 answers, RCODE=0)
+    /// while preserving original src/dst IPs, ports, DNS transaction ID, and question section.
+    /// Used to suppress AAAA records for split-tunneled domains on IPv4-only LANs so apps don't
+    /// mix IPv6-over-VPN with IPv4-direct.
+    /// </summary>
+    public static byte[]? BuildNoDataFromInboundDnsResponse(byte[] packet, int length)
+    {
+        if (length < 40 || length > packet.Length) return null;
+        try
+        {
+            var version = (packet[0] >> 4) & 0x0F;
+            int udpOffset;
+            if (version == 4)
+            {
+                var ihl = (packet[0] & 0x0F) * 4;
+                if (ihl < 20 || length < ihl + 20 || packet[9] != ProtoUdp) return null;
+                udpOffset = ihl;
+            }
+            else if (version == 6)
+            {
+                if (length < 60 || packet[6] != ProtoUdp) return null;
+                udpOffset = 40;
+            }
+            else return null;
+
+            var srcPort = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(udpOffset, 2));
+            var dstPort = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(udpOffset + 2, 2));
+            var dnsOffset = udpOffset + 8;
+            var dnsLen = length - dnsOffset;
+            var q = ParseDnsQuestion(packet, dnsOffset, dnsLen);
+            if (q is null || q.QuestionEndOffset < 17 || q.QuestionEndOffset > dnsLen) return null;
+
+            var noDataDns = new byte[q.QuestionEndOffset];
+            Buffer.BlockCopy(packet, dnsOffset, noDataDns, 0, q.QuestionEndOffset);
+            noDataDns[2] = (byte)((noDataDns[2] | 0x80) & ~0x02); // QR=1, TC=0
+            noDataDns[3] = (byte)((noDataDns[3] & 0xF0) | 0x00);  // RCODE=0 (NOERROR)
+            noDataDns[6] = 0; noDataDns[7] = 0;                   // ANCOUNT=0
+            noDataDns[8] = 0; noDataDns[9] = 0;                   // NSCOUNT=0
+            noDataDns[10] = 0; noDataDns[11] = 0;                 // ARCOUNT=0
+
+            var udpLen = 8 + noDataDns.Length;
+            if (version == 4)
+            {
+                var totalLen = 20 + udpLen;
+                var outPkt = new byte[totalLen];
+                outPkt[0] = 0x45;
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(2, 2), (ushort)totalLen);
+                outPkt[8] = 64;
+                outPkt[9] = ProtoUdp;
+                Buffer.BlockCopy(packet, 12, outPkt, 12, 8); // preserve src & dst IPv4
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(10, 2), ComputeChecksum(outPkt, 0, 20));
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(20, 2), srcPort);
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(22, 2), dstPort);
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(24, 2), (ushort)udpLen);
+                Buffer.BlockCopy(noDataDns, 0, outPkt, 28, noDataDns.Length);
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(26, 2), ComputeTransportChecksumV4(outPkt, 20, udpLen, ProtoUdp));
+                return outPkt;
+            }
+            else
+            {
+                var outPkt = new byte[40 + udpLen];
+                outPkt[0] = 0x60;
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(4, 2), (ushort)udpLen);
+                outPkt[6] = ProtoUdp;
+                outPkt[7] = 64;
+                Buffer.BlockCopy(packet, 8, outPkt, 8, 32); // preserve src & dst IPv6
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(40, 2), srcPort);
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(42, 2), dstPort);
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(44, 2), (ushort)udpLen);
+                Buffer.BlockCopy(noDataDns, 0, outPkt, 48, noDataDns.Length);
+                BinaryPrimitives.WriteUInt16BigEndian(outPkt.AsSpan(46, 2), ComputeTransportChecksumV6(outPkt, 40, udpLen, ProtoUdp));
+                return outPkt;
+            }
         }
         catch
         {
