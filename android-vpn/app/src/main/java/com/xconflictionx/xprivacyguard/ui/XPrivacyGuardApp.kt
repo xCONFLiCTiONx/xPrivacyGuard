@@ -112,6 +112,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import com.xconflictionx.xprivacyguard.R
 import androidx.compose.ui.text.font.FontFamily
@@ -1399,6 +1400,7 @@ private fun WireGuardAndDnsScreen(
 ) {
     val parsedResult = remember(confText) { WireGuardConfig.parse(confText) }
     val parsed = parsedResult.getOrNull()
+    val uriHandler = LocalUriHandler.current
     var otpCodeDraft by remember { mutableStateOf("") }
 
     Column(
@@ -1457,7 +1459,11 @@ private fun WireGuardAndDnsScreen(
                     Spacer(modifier = Modifier.weight(1f))
                     StatusBadge(
                         ok = activeCfOne.canConnect,
-                        okText = if (activeCfOne.isEnrolled) "ENROLLED" else "SIGNED IN",
+                        okText = when {
+                            activeCfOne.isEnrolled -> "ENROLLED"
+                            activeCfOne.hasServiceToken -> "TOKEN READY"
+                            else -> "SIGNED IN"
+                        },
                         warnText = "SIGN IN"
                     )
                 }
@@ -1489,6 +1495,21 @@ private fun WireGuardAndDnsScreen(
                                 color = AgTextSecondary
                             )
                         }
+                    }
+                } else if (activeCfOne.hasServiceToken && activeCfOne.normalizedTeam.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CfOrangeContainer)
+                            .border(1.dp, CfOrange.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Cloudflare Service Token configured for team '${activeCfOne.normalizedTeam}'. Connect on Home to complete MASQUE enrollment.",
+                            color = CfOrangeBright,
+                            fontSize = 12.sp
+                        )
                     }
                 } else if (activeCfOne.hasValidToken) {
                     Box(
@@ -1589,6 +1610,63 @@ private fun WireGuardAndDnsScreen(
                     }
                 }
 
+                HorizontalDivider(color = AgBorder)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Service Token (Headless)",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = AgTextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                uriHandler.openUri("https://one.dash.cloudflare.com/?to=/:account/access/service-auth/service-tokens")
+                            }
+                        }
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            tint = CfOrange,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Service Tokens", color = CfOrange, fontSize = 12.sp)
+                    }
+                }
+                Text(
+                    text = "Enroll automatically without email OTP using a Cloudflare Access Service Token (requires a Service Auth Device Enrollment policy).",
+                    fontSize = 11.sp,
+                    color = AgTextSecondary
+                )
+                OutlinedTextField(
+                    value = cfOneDraft.serviceClientId,
+                    onValueChange = { onCfOneDraftChange(cfOneDraft.copy(serviceClientId = it)) },
+                    label = { Text("Service Token Client ID") },
+                    placeholder = { Text("xxxxxxxxxxxx.access") },
+                    singleLine = true,
+                    colors = agTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = cfOneDraft.serviceClientSecret,
+                    onValueChange = { onCfOneDraftChange(cfOneDraft.copy(serviceClientSecret = it)) },
+                    label = { Text("Service Token Client Secret") },
+                    placeholder = { Text("Enter CF-Access-Client-Secret") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = agTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                HorizontalDivider(color = AgBorder)
+
                 OutlinedTextField(
                     value = cfOneDraft.customPeerEndpoint,
                     onValueChange = { onCfOneDraftChange(cfOneDraft.copy(customPeerEndpoint = it)) },
@@ -1626,7 +1704,7 @@ private fun WireGuardAndDnsScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Save")
                     }
-                    if (activeCfOne.canConnect || activeCfOne.accessToken.isNotBlank()) {
+                    if (activeCfOne.canConnect || activeCfOne.accessToken.isNotBlank() || activeCfOne.serviceClientId.isNotBlank() || activeCfOne.serviceClientSecret.isNotBlank()) {
                         OutlinedButton(onClick = onLogoutCfOne, border = BorderStroke(1.dp, AgBorder)) {
                             Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp), tint = AgError)
                             Spacer(modifier = Modifier.width(4.dp))

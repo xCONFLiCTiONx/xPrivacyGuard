@@ -279,6 +279,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val draft = _cfOneDraft.value
         val existing = VpnStateManager.loadCloudflareOneConfig(ctx)
         val merged = draft.copy(
+            teamName = draft.teamName.trim(),
+            userEmail = draft.userEmail.trim(),
+            serviceClientId = draft.serviceClientId.trim(),
+            serviceClientSecret = draft.serviceClientSecret.trim(),
+            customPeerEndpoint = draft.customPeerEndpoint.trim(),
             deviceId = existing.deviceId,
             organization = existing.organization,
             ipv4Address = existing.ipv4Address,
@@ -293,7 +298,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { AetherNative.nativeTeamTokenSet(merged.accessToken.trim()) }
             }
         }
-        _statusBanner.value = "Saved Cloudflare One MASQUE settings"
+        _statusBanner.value = when {
+            merged.serviceClientId.isNotBlank() xor merged.serviceClientSecret.isNotBlank() ->
+                "Saved settings — enter both Service Token Client ID and Client Secret to use Service Auth."
+            merged.hasServiceToken && merged.normalizedTeam.isEmpty() ->
+                "Saved Service Token — enter your Zero Trust Team Name to connect."
+            merged.hasServiceToken && !merged.isEnrolled ->
+                "Saved Cloudflare One Service Token. Tap Connect on Home to enroll & start MASQUE."
+            else ->
+                "Saved Cloudflare One MASQUE settings"
+        }
     }
 
     fun requestCloudflareOtpCode() {
