@@ -17,6 +17,7 @@ const sampleStorageData = {
   enableGPC: true,
   excludedDomains: ["excluded.com"],
   mutedSites: ["noisy.com"],
+  allowCopyPasteDomains: ["locked-docs.example"],
   filterDisabledDomains: ["unfiltered.com"],
   filterLists: [{ id: "l1", name: "Custom List", url: "https://example.com/list.txt", enabled: true }],
   customFilterRules: [{ id: "r1", rule: "||ads.test^", enabled: true }],
@@ -32,6 +33,7 @@ assert.equal(payload.settings.mode, "cautious");
 assert.equal(payload.settings.enableGPC, true);
 assert.deepEqual(payload.settings.excludedDomains, ["excluded.com"]);
 assert.deepEqual(payload.settings.mutedSites, ["noisy.com"]);
+assert.deepEqual(payload.settings.allowCopyPasteDomains, ["locked-docs.example"]);
 assert.deepEqual(payload.settings.filterDisabledDomains, ["unfiltered.com"]);
 assert.equal(payload.settings.filterUpdateHours, 48);
 assert.equal(payload.settings.filterDebug, true);
@@ -45,6 +47,7 @@ assert.equal(importedNested.mode, "cautious");
 assert.equal(importedNested.enableGPC, true);
 assert.deepEqual(importedNested.excludedDomains, ["excluded.com"]);
 assert.deepEqual(importedNested.mutedSites, ["noisy.com"]);
+assert.deepEqual(importedNested.allowCopyPasteDomains, ["locked-docs.example"]);
 
 // Test parseAndValidateImportSettings with flat format and domain cleaning
 const flatPayload = {
@@ -190,7 +193,25 @@ const bg = require("../../background.js");
   assert.ok(disabledRulesets.includes("gpc_rules"), "gpc_rules should be disabled");
   assert.ok(unregisteredScriptIds.includes("gpc-main-world"), "gpc-main-world should be unregistered");
 
-  console.log("GPC state synchronization unit tests passed successfully.");
+  // Test Allow Copy & Paste content script registration, concurrent calls, and unregistration
+  await Promise.all([
+    bg.syncAllowCopyPasteScript(["docs.example.com"]),
+    bg.syncAllowCopyPasteScript(["docs.example.com"])
+  ]);
+  const copyPasteScript = registeredScripts.find((s) => s.id === "xPrivacyGuard-allow-copy-paste");
+  assert.ok(copyPasteScript, "xPrivacyGuard-allow-copy-paste script should be registered");
+  assert.deepEqual(copyPasteScript.matches, ["*://docs.example.com/*", "*://*.docs.example.com/*"]);
+  assert.deepEqual(copyPasteScript.js, ["allow-copy-paste.js"]);
+  assert.equal(copyPasteScript.world, "MAIN");
+  assert.equal(copyPasteScript.allFrames, true);
+
+  await Promise.all([
+    bg.syncAllowCopyPasteScript([]),
+    bg.syncAllowCopyPasteScript([])
+  ]);
+  assert.ok(unregisteredScriptIds.includes("xPrivacyGuard-allow-copy-paste"), "xPrivacyGuard-allow-copy-paste should be unregistered when empty");
+
+  console.log("GPC and Allow Copy/Paste synchronization unit tests passed successfully.");
 })().catch((err) => {
   console.error("Test failed:", err);
   process.exit(1);

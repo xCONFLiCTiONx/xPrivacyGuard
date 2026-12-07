@@ -32,8 +32,8 @@
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         margin: 0;
-        padding: 12px;
-        width: 332px;
+        padding: 10px 11px;
+        width: 356px;
         background-color: var(--bg);
         color: var(--text);
         accent-color: var(--accent);
@@ -57,49 +57,70 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-bottom: 10px;
-        padding-bottom: 9px;
+        gap: 8px;
+        margin-bottom: 8px;
+        padding-bottom: 8px;
         border-bottom: 1px solid var(--border);
       }
 
       .brand {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 7px;
+        min-width: 0;
       }
 
       .brand img {
-        width: 22px;
-        height: 22px;
+        width: 20px;
+        height: 20px;
         border-radius: 5px;
         display: block;
+        flex-shrink: 0;
       }
 
       .header h1 {
         margin: 0;
-        font-size: 14px;
+        font-size: 13.5px;
         font-weight: 700;
         letter-spacing: -0.01em;
         color: var(--text);
+        white-space: nowrap;
       }
 
-      .version-pill {
+      .mode-control {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+
+      .mode-control label {
         font-size: 10px;
-        background: #2b1b0e;
-        color: var(--accent);
-        border: 1px solid var(--accent-border);
-        padding: 2px 6px;
-        border-radius: 4px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--text-muted);
+      }
+
+      select {
+        height: 24px;
+        padding: 1px 7px;
+        border-radius: 5px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        font-size: 11px;
         font-weight: 600;
-        letter-spacing: 0.02em;
+        color: var(--text);
+        font-family: inherit;
+        cursor: pointer;
       }
 
       .card {
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 8px;
-        padding: 10px 11px;
-        margin-bottom: 8px;
+        padding: 8px 10px;
+        margin-bottom: 7px;
       }
 
       .card-head {
@@ -107,7 +128,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 7px;
+        margin-bottom: 6px;
       }
 
       .card-title {
@@ -115,7 +136,7 @@
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.06em;
-        color: var(--text-secondary);
+        color: var(--accent);
       }
 
       .domain-row {
@@ -123,7 +144,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 8px;
+        margin-bottom: 7px;
       }
 
       .domain-name {
@@ -139,10 +160,11 @@
       .badge {
         font-size: 10px;
         font-weight: 600;
-        padding: 2px 7px;
+        padding: 1px 7px;
         border-radius: 999px;
         white-space: nowrap;
         flex-shrink: 0;
+        line-height: 1.5;
       }
 
       .badge-protected {
@@ -158,6 +180,12 @@
       }
 
       .badge-disabled {
+        background: var(--surface-2);
+        color: var(--text-secondary);
+        border: 1px solid var(--border);
+      }
+
+      .badge-danger {
         background: var(--red-bg);
         color: var(--red);
         border: 1px solid var(--red-border);
@@ -173,10 +201,10 @@
         cursor: pointer;
         font-family: inherit;
         border-radius: 6px;
-        font-size: 12px;
+        font-size: 11.5px;
         font-weight: 600;
-        padding: 5px 10px;
-        height: 29px;
+        padding: 4px 10px;
+        height: 27px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -252,27 +280,16 @@
         color: #dcfce7;
       }
 
-      .hint a {
-        color: var(--accent);
-        text-decoration: none;
-        font-weight: 600;
-      }
-
-      .hint a:hover {
-        color: var(--accent-bright);
-        text-decoration: underline;
-      }
-
       .btn-inline {
-        height: 24px;
-        padding: 2px 9px;
+        height: 23px;
+        padding: 1px 9px;
         font-size: 11px;
         border-radius: 5px;
       }
 
       .mute-btn {
         flex-shrink: 0;
-        padding: 5px 9px;
+        padding: 4px 9px;
         background: var(--surface-2);
         color: var(--text-secondary);
         border: 1px solid var(--border);
@@ -294,7 +311,8 @@
         color: #fecaca;
       }
 
-      .mute-btn svg {
+      .mute-btn svg,
+      .feature-icon {
         width: 12px;
         height: 12px;
         stroke: currentColor;
@@ -303,13 +321,59 @@
         stroke-linecap: round;
         stroke-linejoin: round;
         display: block;
+        flex-shrink: 0;
+      }
+
+      .divider {
+        height: 1px;
+        background: var(--border-subtle);
+        margin: 7px 0;
+      }
+
+      .feature-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .feature-info {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .feature-icon {
+        color: var(--accent);
+      }
+
+      .feature-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text);
+        white-space: nowrap;
       }
 
       .hint {
         font-size: 10.5px;
         color: var(--text-muted);
-        margin-top: 6px;
-        line-height: 1.35;
+        margin-top: 5px;
+        line-height: 1.3;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .hint a {
+        color: var(--accent);
+        text-decoration: none;
+        font-weight: 600;
+      }
+
+      .hint a:hover {
+        color: var(--accent-bright);
+        text-decoration: underline;
       }
 
       .filter-stats {
@@ -319,7 +383,7 @@
       }
 
       .filter-stat {
-        padding: 6px 4px;
+        padding: 4px 4px;
         border-radius: 6px;
         background: var(--bg);
         border: 1px solid var(--border-subtle);
@@ -328,7 +392,7 @@
 
       .filter-stat strong {
         display: block;
-        font-size: 15px;
+        font-size: 14px;
         line-height: 1.15;
         font-variant-numeric: tabular-nums;
         color: var(--accent);
@@ -336,82 +400,7 @@
 
       .filter-stat span {
         color: var(--text-secondary);
-        font-size: 10px;
-      }
-
-      .mode-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-
-      .mode-row label {
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--text-secondary);
-        white-space: nowrap;
-      }
-
-      select {
-        flex: 1;
-        min-width: 0;
-        height: 28px;
-        padding: 3px 8px;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        background: var(--bg);
-        font-size: 12px;
-        color: var(--text);
-        font-family: inherit;
-      }
-
-      .divider {
-        height: 1px;
-        background: var(--border-subtle);
-        margin: 9px 0;
-      }
-
-      .domain-list {
-        max-height: 84px;
-        overflow-y: auto;
-        margin-top: 6px;
-        scrollbar-color: #3f3f46 var(--surface);
-      }
-
-      .domain-item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        background: var(--bg);
-        border: 1px solid var(--border-subtle);
-        padding: 3px 8px;
-        border-radius: 5px;
-        margin-bottom: 4px;
-        font-size: 11.5px;
-        color: var(--text);
-      }
-
-      .domain-item span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .domain-item .remove-btn {
-        background: none;
-        border: none;
-        color: var(--text-muted);
-        font-weight: 700;
-        height: 20px;
-        padding: 0 4px;
-        font-size: 11px;
-        flex-shrink: 0;
-      }
-
-      .domain-item .remove-btn:hover {
-        color: var(--red);
+        font-size: 9.5px;
       }
 
       .add-domain-box {
@@ -422,13 +411,13 @@
       .add-domain-box input {
         flex: 1;
         min-width: 0;
-        height: 28px;
-        padding: 4px 8px;
-        border-radius: 6px;
+        height: 25px;
+        padding: 3px 8px;
+        border-radius: 5px;
         border: 1px solid var(--border);
         background: var(--bg);
         color: var(--text);
-        font-size: 11.5px;
+        font-size: 11px;
         font-family: inherit;
       }
 
@@ -437,33 +426,79 @@
       }
 
       .add-domain-box button {
-        height: 28px;
+        height: 25px;
         padding: 0 10px;
-        font-size: 11.5px;
+        font-size: 11px;
+        border-radius: 5px;
+      }
+
+      .domain-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        max-height: 52px;
+        overflow-y: auto;
+        margin-top: 6px;
+        scrollbar-color: #3f3f46 var(--surface);
+      }
+
+      .domain-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 100%;
+        background: var(--bg);
+        border: 1px solid var(--border-subtle);
+        padding: 2px 6px 2px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        color: var(--text);
+      }
+
+      .domain-item span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 140px;
+      }
+
+      .domain-item .remove-btn {
+        background: none;
+        border: none;
+        color: var(--text-muted);
+        font-weight: 700;
+        height: 16px;
+        padding: 0 2px;
+        font-size: 10px;
+        flex-shrink: 0;
+      }
+
+      .domain-item .remove-btn:hover {
+        color: var(--red);
       }
 
       .empty-state {
-        font-size: 11px;
+        font-size: 10.5px;
         color: var(--text-muted);
         font-style: italic;
-        padding: 2px 0;
+        padding: 1px 0;
       }
 
       .footer {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-top: 8px;
-        padding-top: 8px;
+        margin-top: 6px;
+        padding-top: 6px;
         border-top: 1px solid var(--border);
       }
 
       .footer a {
         color: var(--accent);
         text-decoration: none;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 600;
-        padding: 2px 4px;
+        padding: 2px 5px;
         border-radius: 4px;
       }
 
@@ -479,28 +514,44 @@
         <img src="icons/icon32.png" alt="xPrivacyGuard Logo" />
         <h1>xPrivacyGuard</h1>
       </div>
-      <span class="version-pill">Desktop</span>
+      <div class="mode-control" title="Protection mode: Cautious adds stricter protections; reload tabs after changing.">
+        <label for="mode-select">Mode</label>
+        <select id="mode-select" aria-label="Protection mode">
+          <option value="daily">Daily</option>
+          <option value="cautious">Cautious</option>
+        </select>
+      </div>
     </div>
 
     <div class="card">
-      <div class="card-head">
-        <span class="card-title">Current Site</span>
-        <span class="badge badge-disabled" id="status-badge">-</span>
-      </div>
       <div class="domain-row">
         <span class="domain-name" id="current-domain">Detecting…</span>
+        <span class="badge badge-disabled" id="status-badge">-</span>
       </div>
       <div class="action-row">
-        <button id="toggle-exclude-btn" class="btn-secondary btn-flex" type="button" disabled>Detecting tab…</button>
+        <button id="toggle-exclude-btn" class="btn-secondary btn-flex" type="button" title="Reloads tab when site protection is toggled" disabled>Detecting tab…</button>
         <button id="site-mute-btn" class="mute-btn" type="button" title="Mute site audio" aria-label="Mute site audio" disabled>
           <span id="mute-icon"></span>
           <span id="mute-label">Mute</span>
         </button>
       </div>
-      <div class="hint">Reloads tab when site protection is toggled.</div>
+
+      <div class="divider"></div>
+
+      <div class="feature-row" title="Re-enable text selection, right-click, copy, and paste on this site">
+        <div class="feature-info">
+          <svg class="feature-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+          <span class="feature-label">Allow Copy &amp; Paste</span>
+          <span class="badge badge-disabled" id="copy-paste-badge">Off</span>
+        </div>
+        <button id="toggle-copy-paste-btn" class="btn-secondary btn-inline" type="button" aria-pressed="false" disabled>Enable</button>
+      </div>
     </div>
 
-    <div class="card">
+    <div class="card" id="filter-card" title="Network counts use optional DNR feedback">
       <div class="card-head">
         <span class="card-title">Ads &amp; Trackers</span>
         <button id="toggle-filter-site" class="btn-amber-soft btn-inline" type="button" disabled>Detecting…</button>
@@ -510,7 +561,6 @@
         <div class="filter-stat"><strong id="filter-cosmetic">0</strong><span>Cosmetic</span></div>
         <div class="filter-stat"><strong id="filter-list-count">0</strong><span>Lists</span></div>
       </div>
-      <div class="hint" id="filter-status">Loading filter status…</div>
     </div>
 
     <div class="card">
@@ -525,19 +575,8 @@
       <div class="hint" id="cookie-hint">Loading cookie settings…</div>
     </div>
 
-    <div class="card">
-      <div class="mode-row">
-        <label for="mode-select">Mode</label>
-        <select id="mode-select">
-          <option value="daily">Daily browsing</option>
-          <option value="cautious">Cautious browsing</option>
-        </select>
-      </div>
-      <div class="hint">Cautious adds stricter protections; reload tabs after changing.</div>
-
-      <div class="divider"></div>
-
-      <div class="card-head" style="margin-bottom: 6px;">
+    <div class="card" style="margin-bottom: 0;">
+      <div class="card-head" style="margin-bottom: 5px;">
         <span class="card-title">Excluded Sites (<span id="excluded-count">0</span>)</span>
       </div>
       <div class="add-domain-box">

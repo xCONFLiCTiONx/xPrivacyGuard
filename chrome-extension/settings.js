@@ -772,6 +772,7 @@ if (typeof document !== "undefined") {
         "enableGPC",
         "excludedDomains",
         "mutedSites",
+        "allowCopyPasteDomains",
         "filterDisabledDomains",
         "filterLists",
         "customFilterRules",
@@ -817,6 +818,7 @@ if (typeof document !== "undefined") {
         "enableGPC",
         "excludedDomains",
         "mutedSites",
+        "allowCopyPasteDomains",
         "filterDisabledDomains",
         "filterLists",
         "customFilterRules",
@@ -1347,6 +1349,7 @@ function buildSettingsExportPayload(data, fallback = {}) {
       enableGPC: data.enableGPC !== undefined ? data.enableGPC !== false : (fallback.enableGPC !== false),
       excludedDomains: Array.isArray(data.excludedDomains) ? data.excludedDomains : (fallback.excludedDomains || []),
       mutedSites: Array.isArray(data.mutedSites) ? data.mutedSites : (fallback.mutedSites || []),
+      allowCopyPasteDomains: Array.isArray(data.allowCopyPasteDomains) ? data.allowCopyPasteDomains : (fallback.allowCopyPasteDomains || []),
       filterDisabledDomains: Array.isArray(data.filterDisabledDomains) ? data.filterDisabledDomains : (fallback.filterDisabledDomains || []),
       filterLists: Array.isArray(data.filterLists) ? data.filterLists : (fallback.filterLists || []),
       customFilterRules: Array.isArray(data.customFilterRules) ? data.customFilterRules : (fallback.customFilterRules || []),
@@ -1393,6 +1396,9 @@ function parseAndValidateImportSettings(parsed) {
   }
   if (Array.isArray(settings.mutedSites)) {
     toSet.mutedSites = Array.from(new Set(settings.mutedSites.map(cleanDomain).filter(Boolean)));
+  }
+  if (Array.isArray(settings.allowCopyPasteDomains)) {
+    toSet.allowCopyPasteDomains = Array.from(new Set(settings.allowCopyPasteDomains.map(cleanDomain).filter(Boolean)));
   }
   if (Array.isArray(settings.filterDisabledDomains)) {
     toSet.filterDisabledDomains = Array.from(new Set(settings.filterDisabledDomains.map(cleanDomain).filter(Boolean)));

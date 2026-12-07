@@ -9,11 +9,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   const addDomainBtn = document.getElementById("add-domain-btn");
   const openOptionsLink = document.getElementById("open-options-link");
   const openDiagnosticsLink = document.getElementById("open-diagnostics-link");
-  const filterStatusEl = document.getElementById("filter-status");
+  const filterCardEl = document.getElementById("filter-card");
   const toggleFilterBtn = document.getElementById("toggle-filter-site");
   const siteMuteBtn = document.getElementById("site-mute-btn");
   const muteIconEl = document.getElementById("mute-icon");
   const muteLabelEl = document.getElementById("mute-label");
+  const copyPasteBadgeEl = document.getElementById("copy-paste-badge");
+  const toggleCopyPasteBtn = document.getElementById("toggle-copy-paste-btn");
   const cookieStatusBadgeEl = document.getElementById("cookie-status-badge");
   const cookieWhitelistBtn = document.getElementById("cookie-whitelist-btn");
   const cookieCleanBtn = document.getElementById("cookie-clean-btn");
@@ -25,6 +27,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   let excludedDomains = [];
   let filterDisabledDomains = [];
   let mutedSites = [];
+  let allowCopyPasteDomains = [];
   let cookieState = {
     setup: false,
     deleteOnTabClose: false,
@@ -43,21 +46,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     return str;
   }
 
-  function isDomainMuted(domain, list) {
-    if (!domain || !list || !list.length) return false;
+  function isDomainInList(domain, list) {
+    if (!domain || !Array.isArray(list) || !list.length) return false;
     const target = domain.toLowerCase();
     return list.some((item) => {
-      const d = item.toLowerCase();
-      return target === d || target.endsWith("." + d);
-    });
-  }
-
-  function isDomainExcluded(domain, list) {
-    if (!domain || !list || !list.length) return false;
-    const target = domain.toLowerCase();
-    return list.some((item) => {
-      const d = item.toLowerCase();
-      return target === d || target.endsWith("." + d);
+      const d = String(item || "").toLowerCase();
+      return d && (target === d || target.endsWith("." + d));
     });
   }
 
@@ -92,6 +86,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       "excludedDomains",
       "filterDisabledDomains",
       "mutedSites",
+      "allowCopyPasteDomains",
       "cookieManagerSetup",
       "cookieDeleteOnTabClose",
       "cookieDeleteOnChromeClose",
@@ -107,6 +102,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     excludedDomains = data.excludedDomains || [];
     filterDisabledDomains = data.filterDisabledDomains || [];
     mutedSites = data.mutedSites || [];
+    allowCopyPasteDomains = data.allowCopyPasteDomains || [];
     cookieState = {
       setup: data.cookieManagerSetup === true,
       deleteOnTabClose: data.cookieDeleteOnTabClose === true,
@@ -134,26 +130,27 @@ document.addEventListener("DOMContentLoaded", async () => {
       currentDomainEl.textContent = "Non-web page";
       currentDomainEl.title = "";
       statusBadgeEl.textContent = "Disabled";
-      statusBadgeEl.className = "badge badge-disabled";
+      statusBadgeEl.className = "badge badge-danger";
       toggleBtn.disabled = true;
       toggleBtn.textContent = "Exclusion unavailable";
       toggleBtn.className = "btn-secondary btn-flex";
     } else {
       currentDomainEl.textContent = activeDomain;
       currentDomainEl.title = activeDomain;
-      const excluded = isDomainExcluded(activeDomain, excludedDomains);
+      const excluded = isDomainInList(activeDomain, excludedDomains);
       if (excluded) {
         statusBadgeEl.textContent = "Excluded";
         statusBadgeEl.className = "badge badge-excluded";
         toggleBtn.disabled = false;
         toggleBtn.textContent = "Re-enable protection";
+        toggleBtn.title = `Re-enable protection for ${activeDomain} (reloads tab)`;
         toggleBtn.className = "btn-primary btn-flex";
       } else {
         statusBadgeEl.textContent = "Protected";
         statusBadgeEl.className = "badge badge-protected";
         toggleBtn.disabled = false;
-        toggleBtn.textContent = `Exclude ${activeDomain}`;
-        toggleBtn.title = `Exclude ${activeDomain}`;
+        toggleBtn.textContent = "Exclude site";
+        toggleBtn.title = `Exclude ${activeDomain} (reloads tab)`;
         toggleBtn.className = "btn-amber-soft btn-flex";
       }
     }
@@ -168,7 +165,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (muteLabelEl) muteLabelEl.textContent = "Mute";
       } else {
         siteMuteBtn.disabled = false;
-        const isMuted = isDomainMuted(activeDomain, mutedSites);
+        const isMuted = isDomainInList(activeDomain, mutedSites);
         if (isMuted) {
           siteMuteBtn.className = "mute-btn is-muted";
           siteMuteBtn.title = `Unmute ${activeDomain} (remove from settings)`;
@@ -185,16 +182,46 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
     }
 
-    const filterDisabled = isDomainExcluded(activeDomain, filterDisabledDomains);
+    if (toggleCopyPasteBtn && copyPasteBadgeEl) {
+      if (!isWebPage || !activeDomain) {
+        copyPasteBadgeEl.textContent = "N/A";
+        copyPasteBadgeEl.className = "badge badge-disabled";
+        toggleCopyPasteBtn.disabled = true;
+        toggleCopyPasteBtn.textContent = "Unavailable";
+        toggleCopyPasteBtn.className = "btn-secondary btn-inline";
+        toggleCopyPasteBtn.setAttribute("aria-pressed", "false");
+      } else {
+        const copyPasteOn = isDomainInList(activeDomain, allowCopyPasteDomains);
+        toggleCopyPasteBtn.disabled = false;
+        toggleCopyPasteBtn.setAttribute("aria-pressed", String(copyPasteOn));
+        if (copyPasteOn) {
+          copyPasteBadgeEl.textContent = "On";
+          copyPasteBadgeEl.className = "badge badge-protected";
+          toggleCopyPasteBtn.textContent = "Disable";
+          toggleCopyPasteBtn.title = `Disable Allow Copy & Paste on ${activeDomain}`;
+          toggleCopyPasteBtn.className = "btn-danger-soft btn-inline";
+        } else {
+          copyPasteBadgeEl.textContent = "Off";
+          copyPasteBadgeEl.className = "badge badge-disabled";
+          toggleCopyPasteBtn.textContent = "Enable";
+          toggleCopyPasteBtn.title = `Allow copy, paste, and text selection on ${activeDomain}`;
+          toggleCopyPasteBtn.className = "btn-green-soft btn-inline";
+        }
+      }
+    }
+
+    const filterDisabled = isDomainInList(activeDomain, filterDisabledDomains);
     if (!isWebPage || !activeDomain) {
-      filterStatusEl.textContent = "Unavailable on this page.";
+      if (filterCardEl) filterCardEl.title = "Filtering unavailable on this page.";
       toggleFilterBtn.disabled = true;
       toggleFilterBtn.textContent = "Unavailable";
       toggleFilterBtn.className = "btn-secondary btn-inline";
     } else {
-      filterStatusEl.textContent = filterDisabled
-        ? "Filtering is off on this site · Reload applies changes."
-        : "Filtering active · Network counts use optional DNR feedback.";
+      if (filterCardEl) {
+        filterCardEl.title = filterDisabled
+          ? "Filtering is off on this site. Reload applies changes."
+          : "Filtering active. Network counts use optional DNR feedback.";
+      }
       toggleFilterBtn.disabled = false;
       toggleFilterBtn.textContent = filterDisabled ? "Enable" : "Disable";
       toggleFilterBtn.className = filterDisabled ? "btn-primary btn-inline" : "btn-amber-soft btn-inline";
@@ -287,7 +314,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function toggleActiveDomainExclusion() {
     if (!isWebPage || !activeDomain) return;
-    const currentlyExcluded = isDomainExcluded(activeDomain, excludedDomains);
+    const currentlyExcluded = isDomainInList(activeDomain, excludedDomains);
     let updated = [];
     if (currentlyExcluded) {
       updated = excludedDomains.filter((d) => {
@@ -314,7 +341,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
       await saveExcludedDomains(updated);
       if (isWebPage && activeTab && activeTab.id) {
-        if (isDomainExcluded(activeDomain, [domainToRemove])) {
+        if (isDomainInList(activeDomain, [domainToRemove])) {
           await chrome.tabs.reload(activeTab.id);
         }
       }
@@ -333,7 +360,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       newDomainInput.value = "";
       try {
         await saveExcludedDomains(updated);
-        if (isWebPage && activeTab && activeTab.id && isDomainExcluded(activeDomain, [cleaned])) {
+        if (isWebPage && activeTab && activeTab.id && isDomainInList(activeDomain, [cleaned])) {
           await chrome.tabs.reload(activeTab.id);
         }
       } catch (err) {
@@ -345,7 +372,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function toggleFilterSite() {
     if (!isWebPage || !activeDomain) return;
-    const isDisabled = isDomainExcluded(activeDomain, filterDisabledDomains);
+    const isDisabled = isDomainInList(activeDomain, filterDisabledDomains);
     try {
       const response = await chrome.runtime.sendMessage({
         action: "toggleFilterSite",
@@ -370,7 +397,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function toggleSiteMute() {
     if (!isWebPage || !activeDomain) return;
-    const currentlyMuted = isDomainMuted(activeDomain, mutedSites);
+    const currentlyMuted = isDomainInList(activeDomain, mutedSites);
     let updated = [];
     if (currentlyMuted) {
       updated = mutedSites.filter((d) => {
@@ -401,7 +428,31 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
+  async function toggleAllowCopyPaste() {
+    if (!isWebPage || !activeDomain) return;
+    const currentlyEnabled = isDomainInList(activeDomain, allowCopyPasteDomains);
+    try {
+      toggleCopyPasteBtn.disabled = true;
+      const response = await chrome.runtime.sendMessage({
+        action: "toggleAllowCopyPaste",
+        hostname: activeDomain,
+        enabled: !currentlyEnabled,
+        tabId: activeTab ? activeTab.id : undefined
+      });
+      if (!response || !response.success) {
+        throw new Error(response && response.error ? response.error : "Could not update Allow Copy & Paste.");
+      }
+      allowCopyPasteDomains = Array.isArray(response.domains) ? response.domains : allowCopyPasteDomains;
+      updateUI();
+    } catch (err) {
+      console.error("xPrivacyGuard: Could not toggle Allow Copy & Paste:", err);
+      alert(`Could not toggle Allow Copy & Paste: ${err.message}`);
+      updateUI();
+    }
+  }
+
   if (siteMuteBtn) siteMuteBtn.addEventListener("click", toggleSiteMute);
+  if (toggleCopyPasteBtn) toggleCopyPasteBtn.addEventListener("click", toggleAllowCopyPaste);
 
   if (cookieWhitelistBtn) {
     cookieWhitelistBtn.addEventListener("click", async () => {
@@ -493,6 +544,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       let dirty = false;
       if (changes.mutedSites) {
         mutedSites = changes.mutedSites.newValue || [];
+        dirty = true;
+      }
+      if (changes.allowCopyPasteDomains) {
+        allowCopyPasteDomains = changes.allowCopyPasteDomains.newValue || [];
         dirty = true;
       }
       if (changes.cookieManagerSetup !== undefined) {

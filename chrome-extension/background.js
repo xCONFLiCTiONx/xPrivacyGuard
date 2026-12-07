@@ -99,6 +99,54 @@ function buildExcludePatterns(domains) {
   return patterns;
 }
 
+let allowCopyPasteSyncQueue = Promise.resolve();
+
+function syncAllowCopyPasteScript(allowCopyPasteDomains) {
+  allowCopyPasteSyncQueue = allowCopyPasteSyncQueue.catch(() => {}).then(async () => {
+    const rawDomains = Array.isArray(allowCopyPasteDomains)
+      ? allowCopyPasteDomains
+      : ((await chrome.storage.local.get(["allowCopyPasteDomains"])).allowCopyPasteDomains || []);
+    const domains = normalizeExcludedDomains(rawDomains);
+    const patterns = buildExcludePatterns(domains);
+    const scriptId = "xPrivacyGuard-allow-copy-paste";
+
+    const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [scriptId] });
+    if (registered && registered.length > 0) {
+      try {
+        await chrome.scripting.unregisterContentScripts({ ids: [scriptId] });
+      } catch (err) {
+        if (!err || !err.message || !err.message.includes("does not exist")) {
+          throw err;
+        }
+      }
+    }
+
+    if (!patterns.length) {
+      return;
+    }
+
+    const config = {
+      id: scriptId,
+      matches: patterns,
+      js: ["allow-copy-paste.js"],
+      runAt: "document_start",
+      world: "MAIN",
+      allFrames: true
+    };
+
+    try {
+      await chrome.scripting.registerContentScripts([config]);
+    } catch (err) {
+      if (err && err.message && err.message.includes("Duplicate script ID")) {
+        await chrome.scripting.updateContentScripts([config]);
+      } else {
+        throw err;
+      }
+    }
+  });
+  return allowCopyPasteSyncQueue;
+}
+
 async function syncFilterContentScript(excludedDomains, filterDisabledDomains) {
   const data = excludedDomains && filterDisabledDomains
     ? { excludedDomains, filterDisabledDomains }
@@ -132,11 +180,13 @@ async function doSyncContentScripts() {
   const data = await chrome.storage.local.get([
     "excludedDomains",
     "filterDisabledDomains",
+    "allowCopyPasteDomains",
     "mode",
     "enableGPC"
   ]);
   const excludedDomains = normalizeExcludedDomains(data.excludedDomains);
   const filterDisabledDomains = normalizeExcludedDomains(data.filterDisabledDomains);
+  const allowCopyPasteDomains = normalizeExcludedDomains(data.allowCopyPasteDomains);
   const cautiousMode = data.mode === "cautious" || data.mode === "extreme";
 
   const excludePatterns = buildExcludePatterns(excludedDomains);
@@ -214,6 +264,7 @@ async function doSyncContentScripts() {
 
   await syncGpcState(data.enableGPC !== false);
 
+  await syncAllowCopyPasteScript(allowCopyPasteDomains);
   await syncFilterContentScript(excludedDomains, filterDisabledDomains);
   await FilterEngine.rebuildDynamicRules();
 }
@@ -641,6 +692,60 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     return true;
   }
+  if (message && message.action === "toggleAllowCopyPaste") {
+    (async () => {
+      try {
+        const host = normalizeExcludedDomains([message.hostname])[0];
+        if (!host) {
+          sendResponse({ success: false, error: "Invalid hostname." });
+          return;
+        }
+        const enable = message.enabled === true;
+        const stored = await chrome.storage.local.get(["allowCopyPasteDomains"]);
+        let domains = normalizeExcludedDomains(stored.allowCopyPasteDomains);
+        if (enable) {
+          if (!domains.includes(host)) domains.push(host);
+        } else {
+          domains = domains.filter((item) => !(host === item || host.endsWith("." + item)));
+        }
+        await chrome.storage.local.set({ allowCopyPasteDomains: domains });
+        await syncAllowCopyPasteScript(domains);
+
+        const tabId = typeof message.tabId === "number" ? message.tabId : (sender && sender.tab && sender.tab.id);
+        if (typeof tabId === "number" && tabId > 0 && chrome.scripting && chrome.scripting.executeScript) {
+          try {
+            if (enable) {
+              await chrome.scripting.executeScript({
+                target: { tabId, allFrames: true },
+                files: ["allow-copy-paste.js"],
+                world: "MAIN"
+              });
+            } else {
+              await chrome.scripting.executeScript({
+                target: { tabId, allFrames: true },
+                world: "MAIN",
+                func: () => {
+                  if (window.__xpgAllowCopyPaste && typeof window.__xpgAllowCopyPaste.disable === "function") {
+                    window.__xpgAllowCopyPaste.disable();
+                  }
+                }
+              });
+            }
+          } catch (_) {
+            // Restricted or closed tab; registered content script still applies on next load.
+          }
+        }
+        sendResponse({ success: true, domains, enabled: enable });
+      } catch (err) {
+        sendResponse({
+          success: false,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    })();
+    return true;
+  }
+
   if (message && message.action === "syncMutedSites") {
     applyAllMutedSites().then(
       () => sendResponse({ success: true }),
@@ -826,6 +931,11 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
     if (changes.mutedSites) {
       applyAllMutedSites().catch((err) => {
         console.error("xPrivacyGuard: Error syncing muted sites:", err);
+      });
+    }
+    if (changes.allowCopyPasteDomains) {
+      syncAllowCopyPasteScript(changes.allowCopyPasteDomains.newValue).catch((err) => {
+        console.error("xPrivacyGuard: Error syncing allow copy/paste sites:", err);
       });
     }
     if (changes.filterDisabledDomains) {
@@ -1353,6 +1463,7 @@ if (typeof module !== "undefined" && module.exports) {
     isDomainMuted,
     applyTabMute,
     applyAllMutedSites,
+    syncAllowCopyPasteScript,
     syncGpcState,
     getProtectionIconState,
     updateTabIcon,
