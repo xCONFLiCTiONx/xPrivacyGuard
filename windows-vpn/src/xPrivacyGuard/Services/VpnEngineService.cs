@@ -231,6 +231,7 @@ public sealed class VpnEngineService : IAsyncDisposable
 
         UpdateState(TunnelStatus.Connecting, "Configuring Wintun adapter and routes...");
         var dnsServers = settings.ZeroTrustDns.ConfiguredIpv4List();
+        var dnsServersV6 = settings.ZeroTrustDns.ConfiguredIpv6List();
         _wintun = new WintunAdapter();
         _wintun.Open(
             ipv4Cidr: session.Ipv4,
@@ -239,7 +240,8 @@ public sealed class VpnEngineService : IAsyncDisposable
             peerEndpoint: session.Peer,
             lanBypass: settings.LanBypassEnabled,
             dnsServers: dnsServers,
-            dnsSearchDomain: settings.ZeroTrustDns.PrivateDomain);
+            dnsSearchDomain: settings.ZeroTrustDns.PrivateDomain,
+            dnsServersV6: dnsServersV6);
         VpnLogger.Info("WINTUN", $"Adapter ready: luid=0x{_wintun.InterfaceLuid:X}, ifIndex={_wintun.InterfaceIndex}, physGw={_wintun.PhysicalGateway}, physIfIndex={_wintun.PhysicalInterfaceIndex}");
 
         _wfp.ApplyPolicy(
@@ -440,37 +442,16 @@ public sealed class VpnEngineService : IAsyncDisposable
         using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var pumpCt = pumpCts.Token;
 
-        var bypassIpChannel = Channel.CreateBounded<string>(new BoundedChannelOptions(128)
-        {
-            FullMode = BoundedChannelFullMode.DropOldest,
-            SingleReader = true
-        });
-
-        var routeWorker = Task.Run(async () =>
-        {
-            try
-            {
-                await foreach (var ip in bypassIpChannel.Reader.ReadAllAsync(pumpCt).ConfigureAwait(false))
-                {
-                    // Always permit in WFP BEFORE adding the physical /32 route so KillSwitch never drops packets.
-                    _wfp.PermitDynamicBypassIpv4(ip);
-                    wintun.AddDynamicBypassIp(ip);
-                }
-            }
-            catch (OperationCanceledException) { }
-        }, pumpCt);
-
         // Proactively resolve and install direct routes for core split-tunneled services (e.g. Spotify)
-        // so apps work immediately even when Windows uses cached DNS or DoH.
-        _ = Task.Run(() => PreResolveSplitTunnelHostsAsync(settings, bypassIpChannel.Writer, pumpCt), pumpCt);
+        // in parallel so apps work immediately even when Windows uses cached DNS or DoH.
+        _ = Task.Run(() => PreResolveSplitTunnelHostsAsync(wintun, settings, pumpCt), pumpCt);
 
         var outboundTask = Task.Run(() => OutboundPump(wintun, transport, settings, pumpCt), pumpCt);
-        var inboundTask = Task.Run(() => InboundPump(wintun, transport, settings, bypassIpChannel.Writer, pumpCt), pumpCt);
+        var inboundTask = Task.Run(() => InboundPump(wintun, transport, settings, pumpCt), pumpCt);
 
         await Task.WhenAny(outboundTask, inboundTask).ConfigureAwait(false);
         try { pumpCts.Cancel(); } catch { }
-        bypassIpChannel.Writer.TryComplete();
-        try { await Task.WhenAny(Task.WhenAll(outboundTask, inboundTask, routeWorker), Task.Delay(500)).ConfigureAwait(false); } catch { }
+        try { await Task.WhenAny(Task.WhenAll(outboundTask, inboundTask), Task.Delay(500)).ConfigureAwait(false); } catch { }
 
         if (_activeSettings is not null && (!ct.IsCancellationRequested || _recoveryRequested))
         {
@@ -670,7 +651,6 @@ public sealed class VpnEngineService : IAsyncDisposable
         WintunAdapter wintun,
         AetherMasqueTransport transport,
         AppSettings settings,
-        ChannelWriter<string> bypassIpWriter,
         CancellationToken ct)
     {
         var buf = new byte[65535];
@@ -702,9 +682,9 @@ public sealed class VpnEngineService : IAsyncDisposable
                 var lastRxMs = Interlocked.Read(ref _lastRxTickMs);
                 var outboundStart = Interlocked.Read(ref _outboundSinceRxTickMs);
 
-                // Periodic idle keepalive (every 25s without inbound traffic) keeps router NAT mappings
-                // and Cloudflare edge H2/H3 streams warm so idle tunnels don't get silently dropped.
-                if (nowMs - lastRxMs >= 25_000 && nowMs - Interlocked.Read(ref _lastKeepaliveTickMs) >= 25_000)
+                // Periodic idle keepalive (every 12s without inbound traffic) keeps MikroTik/router UDP NAT
+                // mappings and Cloudflare edge H2/H3 streams warm so idle tunnels never silently expire.
+                if (nowMs - lastRxMs >= 12_000 && nowMs - Interlocked.Read(ref _lastKeepaliveTickMs) >= 12_000)
                 {
                     Interlocked.Exchange(ref _lastKeepaliveTickMs, nowMs);
                     if (SendHealthProbe(transport))
@@ -719,16 +699,16 @@ public sealed class VpnEngineService : IAsyncDisposable
                     var stalledMs = nowMs - outboundStart;
                     var isHttp2 = string.Equals(_carrier, "H2", StringComparison.OrdinalIgnoreCase);
 
-                    // Stage 1 (10s): silently send an active ICMP Echo probe to 1.1.1.1 inside the tunnel.
+                    // Stage 1 (8s): silently send an active ICMP Echo probe inside the tunnel.
                     // If the tunnel is healthy (just saw a one-way UDP/ICMPv6 packet), the reply arrives in ~25ms
                     // and resets the timer with zero disruption.
-                    if (stalledMs >= 10_000 && Interlocked.CompareExchange(ref _stallProbeSent, 1, 0) == 0)
+                    if (stalledMs >= 8_000 && Interlocked.CompareExchange(ref _stallProbeSent, 1, 0) == 0)
                     {
                         SendHealthProbe(transport);
                     }
-                    // Stage 2 (16s): probe #1 received no reply for 6s — path is genuinely stalled.
-                    // Request QUIC migration on H3 and send probe #2.
-                    else if (stalledMs >= 16_000 && Interlocked.CompareExchange(ref _stallProbeSent, 2, 1) == 1)
+                    // Stage 2 (13s): probe #1 received no reply for 5s — path is genuinely stalled.
+                    // Request QUIC migration on H3 and send probe #2 to alternate target.
+                    else if (stalledMs >= 13_000 && Interlocked.CompareExchange(ref _stallProbeSent, 2, 1) == 1)
                     {
                         if (!isHttp2 && Interlocked.Exchange(ref _migrationAttemptedForStall, 1) == 0)
                         {
@@ -737,8 +717,8 @@ public sealed class VpnEngineService : IAsyncDisposable
                         }
                         SendHealthProbe(transport);
                     }
-                    // Stage 3 (26s): both probes (and QUIC migration on H3) got zero response — force reconnect.
-                    else if (stalledMs >= 26_000 && Volatile.Read(ref _stallProbeSent) >= 2)
+                    // Stage 3 (19s): both probes (and QUIC migration on H3) got zero response — force reconnect.
+                    else if (stalledMs >= 19_000 && Volatile.Read(ref _stallProbeSent) >= 2)
                     {
                         VpnLogger.Warn("PUMP", $"No inbound traffic for {stalledMs}ms after health probes; forcing reconnect");
                         _recoveryReason = "Tunnel unresponsive";
@@ -768,8 +748,11 @@ public sealed class VpnEngineService : IAsyncDisposable
                     RecordLog("SPLIT", dnsAns.Value.QName, false, "SPLIT_BYPASS", $"Direct route ({dnsAns.Value.Ipv4Answers.Count} IP)");
                     foreach (var ip in dnsAns.Value.Ipv4Answers)
                     {
+                        // Install WFP permit + native /32 physical route SYNCHRONOUSLY BEFORE delivering the
+                        // DNS reply to Wintun (~50µs via CreateIpForwardEntry2) so the app's very first TCP SYN
+                        // routes cleanly over the physical NIC with zero mid-handshake asymmetric routing.
                         _wfp.PermitDynamicBypassIpv4(ip);
-                        bypassIpWriter.TryWrite(ip);
+                        wintun.AddDynamicBypassIp(ip);
                     }
                 }
                 else if (dnsAns.Value.QType == 28 && !wintun.HasPhysicalIpv6Gateway)
@@ -793,42 +776,55 @@ public sealed class VpnEngineService : IAsyncDisposable
     private bool SendHealthProbe(AetherMasqueTransport transport)
     {
         var seq = (ushort)Interlocked.Increment(ref _healthProbeSeq);
-        var probe = PacketInspector.BuildIcmpEchoRequestV4(_assignedIpv4, "1.1.1.1", HealthProbeIcmpId, seq);
+        // Alternate between 1.1.1.1 and 1.0.0.1 so a single ICMP drop/rate-limit never false-triggers a stall.
+        var target = (seq & 1) == 0 ? "1.0.0.1" : "1.1.1.1";
+        var probe = PacketInspector.BuildIcmpEchoRequestV4(_assignedIpv4, target, HealthProbeIcmpId, seq);
         if (probe is null) return false;
         return transport.SendPacketFast(probe, probe.Length) == 0;
     }
 
     private async Task PreResolveSplitTunnelHostsAsync(
+        WintunAdapter wintun,
         AppSettings settings,
-        ChannelWriter<string> bypassIpWriter,
         CancellationToken ct)
     {
         var hosts = settings.SplitTunnel.GetPreResolveSplitTunnelHosts();
         if (hosts.Count == 0) return;
 
         var added = 0;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var host in hosts)
-        {
-            if (ct.IsCancellationRequested) break;
-            try
+        var failed = 0;
+        var seen = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+
+        await Parallel.ForEachAsync(
+            hosts,
+            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
+            async (host, token) =>
             {
-                var addrs = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, ct).ConfigureAwait(false);
-                foreach (var addr in addrs)
+                try
                 {
-                    var ip = addr.ToString();
-                    if (seen.Add(ip))
+                    using var perHostCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    perHostCts.CancelAfter(TimeSpan.FromSeconds(3));
+                    var addrs = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, perHostCts.Token)
+                        .ConfigureAwait(false);
+                    foreach (var addr in addrs)
                     {
-                        _wfp.PermitDynamicBypassIpv4(ip);
-                        bypassIpWriter.TryWrite(ip);
-                        added++;
+                        var ip = addr.ToString();
+                        if (seen.TryAdd(ip, 0))
+                        {
+                            _wfp.PermitDynamicBypassIpv4(ip);
+                            wintun.AddDynamicBypassIp(ip);
+                            Interlocked.Increment(ref added);
+                        }
                     }
                 }
-            }
-            catch { /* Best-effort pre-resolution. */ }
-        }
-        if (added > 0)
-            VpnLogger.Info("SPLIT", $"Pre-resolved {added} direct bypass IPv4 route(s) for {hosts.Count} split-tunnel host(s)");
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch
+                {
+                    Interlocked.Increment(ref failed);
+                }
+            }).ConfigureAwait(false);
+
+        VpnLogger.Info("SPLIT", $"Pre-resolved {added} direct bypass IPv4 route(s) for {hosts.Count} split-tunnel host(s) (unresolved={failed})");
     }
 
     private static bool IsPrivateLanIp(string rawIp)

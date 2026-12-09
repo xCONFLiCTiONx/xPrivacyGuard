@@ -257,11 +257,13 @@ public sealed class SplitTunnelConfig
     [
         "api.spotify.com", "spclient.wg.spotify.com", "apresolve.spotify.com",
         "dealer.spotify.com", "login5.spotify.com", "open.spotify.com",
-        "exp.wg.spotify.com", "xpui.app.spotify.com",
-        "gue1-spclient.spotify.com", "gue1-dealer.g2.spotify.com",
-        "gew1-spclient.spotify.com", "guc3-spclient.spotify.com",
-        "ap-gue1.spotify.com", "ap-guc3.spotify.com",
-        "audio-fa.scdn.co", "i.scdn.co", "pl.scdn.co", "mosaic.scdn.co",
+        "exp.wg.spotify.com", "edge-web.dual-gslb.spotify.com",
+        "gue1-spclient.spotify.com", "gue1-dealer.spotify.com", "gue1-dealer.g2.spotify.com",
+        "guc3-spclient.spotify.com", "guc3-dealer.spotify.com",
+        "gew1-spclient.spotify.com", "gew1-dealer.spotify.com",
+        "gew4-spclient.spotify.com", "gew4-dealer.spotify.com",
+        "ap-gue1.spotify.com", "ap-guc3.spotify.com", "ap-gew1.spotify.com", "ap-gew4.spotify.com",
+        "audio-fa.scdn.co", "i.scdn.co", "mosaic.scdn.co", "audio-gm-off.spotifycdn.com",
         "audio-ak-spotify-com.akamaized.net", "audio4-ak-spotify-com.akamaized.net",
         "heads-ak-spotify-com.akamaized.net"
     ];

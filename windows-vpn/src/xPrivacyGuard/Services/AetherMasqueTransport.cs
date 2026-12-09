@@ -21,6 +21,7 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
 
     private AetherIdentity? _identity;
     private AetherRawTunnel? _tunnel;
+    private string? _lastWorkingPeer;
 
     public AetherSessionInfo? SessionInfo { get; private set; }
     public bool IsAlive => _tunnel?.IsAlive == true;
@@ -80,15 +81,16 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
         if (_config.EnableEch && isZeroTrust)
             VpnLogger.Info("MASQUE", "Zero Trust mTLS gateway detected — bypassing ECH to avoid gateway rejection and slow port scans");
 
-        var peer = await ResolveReachablePeerAsync(_identity, summary, useEch, ct).ConfigureAwait(false);
+        var candidates = BuildFastGatewayCandidates(summary);
+        var peer = await ResolveReachablePeerAsync(_identity, summary, isZeroTrust, useEch, candidates, ct).ConfigureAwait(false);
 
         _onStatus($"Establishing MASQUE CONNECT-IP tunnel ({peer})...");
         VpnLogger.Info("MASQUE", $"Starting raw tunnel to {peer} (h2={_config.PreferHttp2}, ech={useEch}, mtu=1280)");
         try
         {
-            _tunnel = await StartTunnelWithEchFallbackAsync(_identity.Handle, peer, useEch, ct).ConfigureAwait(false);
+            _tunnel = await StartTunnelWithFailoverAsync(_identity.Handle, peer, candidates, useEch, ct).ConfigureAwait(false);
         }
-        catch (AetherNativeException ex) when (reusedExistingIdentity)
+        catch (Exception ex) when (reusedExistingIdentity && ex is AetherNativeException or TimeoutException)
         {
             // Cached identity handle or cert may have gone stale; reopen fresh once and retry.
             VpnLogger.Warn("MASQUE", $"Tunnel start failed with reused identity ({ex.Message}); reopening identity fresh");
@@ -96,10 +98,11 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
             var identityPath = Path.Combine(_identityDir, "aether.toml");
             _identity = await AetherIdentity.OpenAsync(identityPath, _config, ct).ConfigureAwait(false);
             summary = _identity.Info.Summary;
-            _tunnel = await StartTunnelWithEchFallbackAsync(_identity.Handle, peer, useEch, ct).ConfigureAwait(false);
+            _tunnel = await StartTunnelWithFailoverAsync(_identity.Handle, peer, candidates, useEch, ct).ConfigureAwait(false);
         }
 
         var info = _tunnel.Info;
+        _lastWorkingPeer = info.Peer;
         VpnLogger.Info("MASQUE", $"Tunnel established: peer='{info.Peer}', carrier='{info.Carrier}', ipv4='{info.Ipv4}', ipv6='{info.Ipv6}', mtu={info.Mtu}");
         SessionInfo = new AetherSessionInfo(
             Peer: info.Peer,
@@ -112,10 +115,76 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
         return SessionInfo;
     }
 
+    private async Task<AetherRawTunnel> StartTunnelWithFailoverAsync(
+        ulong identityHandle,
+        string primaryPeer,
+        IReadOnlyList<string> allCandidates,
+        bool useEch,
+        CancellationToken ct)
+    {
+        // Build ordered attempt list: primaryPeer first, then up to 2 backup anycast gateways.
+        var peersToTry = new List<string> { primaryPeer };
+        foreach (var c in allCandidates)
+        {
+            if (peersToTry.Count >= 3) break;
+            if (!peersToTry.Contains(c, StringComparer.OrdinalIgnoreCase))
+                peersToTry.Add(c);
+        }
+
+        Exception? lastError = null;
+        for (var i = 0; i < peersToTry.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var attemptPeer = peersToTry[i];
+            if (i > 0)
+            {
+                VpnLogger.Warn("MASQUE", $"Primary gateway failed; failing over to {attemptPeer} (h2={_config.PreferHttp2})");
+                _onStatus($"Failing over to MASQUE gateway ({attemptPeer})...");
+            }
+
+            try
+            {
+                return await StartTunnelWithEchFallbackAsync(
+                    identityHandle,
+                    attemptPeer,
+                    useHttp2: _config.PreferHttp2,
+                    useEch: useEch,
+                    startupTimeout: TimeSpan.FromSeconds(10),
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is AetherNativeException or TimeoutException)
+            {
+                lastError = ex;
+                VpnLogger.Warn("MASQUE", $"Gateway {attemptPeer} failed: {ex.Message}");
+            }
+        }
+
+        // If H3 (QUIC/UDP) failed across all gateways, try H2 (TCP/443) as automatic carrier failover
+        // so transient UDP congestion or router NAT issues never leave the user stuck offline.
+        if (!_config.PreferHttp2)
+        {
+            ct.ThrowIfCancellationRequested();
+            VpnLogger.Warn("MASQUE", $"H3 failed across {peersToTry.Count} gateway(s); falling back to H2 on {primaryPeer}");
+            _onStatus($"Falling back to HTTP/2 MASQUE ({primaryPeer})...");
+            return await StartTunnelWithEchFallbackAsync(
+                identityHandle,
+                primaryPeer,
+                useHttp2: true,
+                useEch: false,
+                startupTimeout: TimeSpan.FromSeconds(12),
+                ct).ConfigureAwait(false);
+        }
+
+        throw lastError ?? new AetherNativeException("All Cloudflare MASQUE gateways failed to respond.");
+    }
+
     private async Task<AetherRawTunnel> StartTunnelWithEchFallbackAsync(
         ulong identityHandle,
         string peer,
+        bool useHttp2,
         bool useEch,
+        TimeSpan startupTimeout,
         CancellationToken ct)
     {
         try
@@ -123,11 +192,11 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
             return await AetherRawTunnel.StartAsync(
                 identity: identityHandle,
                 peer: peer,
-                useHttp2: _config.PreferHttp2,
+                useHttp2: useHttp2,
                 enableEch: useEch,
                 profile: null,
                 mtu: 1280,
-                startupTimeout: TimeSpan.FromSeconds(25),
+                startupTimeout: startupTimeout,
                 cancellationToken: ct).ConfigureAwait(false);
         }
         catch (AetherNativeException ex) when (useEch)
@@ -138,11 +207,11 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
             return await AetherRawTunnel.StartAsync(
                 identity: identityHandle,
                 peer: peer,
-                useHttp2: _config.PreferHttp2,
+                useHttp2: useHttp2,
                 enableEch: false,
                 profile: null,
                 mtu: 1280,
-                startupTimeout: TimeSpan.FromSeconds(25),
+                startupTimeout: startupTimeout,
                 cancellationToken: ct).ConfigureAwait(false);
         }
     }
@@ -182,7 +251,9 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
     private async Task<string> ResolveReachablePeerAsync(
         AetherIdentity identity,
         AetherIdentitySummary summary,
+        bool isZeroTrust,
         bool useEch,
+        List<string> candidates,
         CancellationToken ct)
     {
         var custom = _config.CustomPeerEndpoint.Trim();
@@ -193,17 +264,32 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
             return ep;
         }
 
-        var candidates = BuildFastGatewayCandidates(summary);
         if (_config.PreferHttp2)
         {
             VpnLogger.Info("PROBE", $"PreferHttp2 enabled; using primary candidate {candidates[0]}");
             return candidates[0];
         }
 
+        // Reuse the last known-working peer immediately on reconnect (0ms probe overhead).
+        if (!string.IsNullOrWhiteSpace(_lastWorkingPeer))
+        {
+            VpnLogger.Info("PROBE", $"Reusing last working MASQUE gateway: {_lastWorkingPeer}");
+            return _lastWorkingPeer;
+        }
+
+        // Zero Trust mTLS gateways consistently time out on unauthenticated verify/scan probes
+        // (adding 21s of fail-closed kill-switch blackout) while direct MASQUE connect succeeds in ~1.5s.
+        // Connect directly to the primary anycast gateway and let StartTunnelWithFailoverAsync handle failover.
+        if (isZeroTrust)
+        {
+            VpnLogger.Info("PROBE", $"Zero Trust MASQUE: connecting directly to primary gateway {candidates[0]} (skipping slow port scan)");
+            return candidates[0];
+        }
+
         var probeList = candidates.Take(5).ToList();
         _onStatus("Finding fastest Cloudflare MASQUE gateway...");
         VpnLogger.Info("PROBE", $"Probing {probeList.Count} MASQUE candidates (ech={useEch}): {string.Join(", ", probeList)}");
-        var winner = await ProbeFastestCandidateAsync(identity, probeList, useEch, TimeSpan.FromSeconds(6), ct)
+        var winner = await ProbeFastestCandidateAsync(identity, probeList, useEch, TimeSpan.FromSeconds(4), ct)
             .ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(winner))
         {
@@ -211,26 +297,7 @@ public sealed class AetherMasqueTransport : IAsyncDisposable
             return winner;
         }
 
-        VpnLogger.Warn("PROBE", "Fast candidate probe returned no reachable gateway; scanning alternate ports");
-        _onStatus("Scanning alternate Cloudflare MASQUE ports...");
-        try
-        {
-            var scanned = await identity.ScanEndpointAsync(useEch, TimeSpan.FromSeconds(15), ct)
-                .ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(scanned))
-            {
-                var ep = EnsurePort(scanned, 443);
-                VpnLogger.Info("PROBE", $"Port scan selected endpoint: {ep}");
-                return ep;
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex)
-        {
-            VpnLogger.Warn("PROBE", $"Alternate port scan failed ({ex.Message}); falling back to {candidates[0]}");
-        }
-
-        VpnLogger.Warn("PROBE", $"Falling back to primary anycast candidate: {candidates[0]}");
+        VpnLogger.Warn("PROBE", $"Fast candidate probe returned no winner; connecting directly to {candidates[0]}");
         return candidates[0];
     }
 

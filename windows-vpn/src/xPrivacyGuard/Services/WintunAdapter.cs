@@ -19,6 +19,7 @@ public sealed class WintunAdapter : IDisposable
     private nint _readWaitEvent;
     private int _disposed;
     private readonly List<string> _addedRouteCommands = [];
+    private readonly List<IpHelperNative.MibIpForwardRow2> _nativeDynamicRoutes = [];
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _dynamicBypassIps = new();
     private string? _managedSiteTunnelIp;
     private string? _managedSiteTunnelDeleteCmd;
@@ -37,7 +38,8 @@ public sealed class WintunAdapter : IDisposable
         string peerEndpoint,
         bool lanBypass,
         IReadOnlyList<string> dnsServers,
-        string? dnsSearchDomain = null)
+        string? dnsSearchDomain = null,
+        IReadOnlyList<string>? dnsServersV6 = null)
     {
         var guid = AdapterGuid;
         _adapter = WintunNative.WintunOpenAdapter(AdapterName);
@@ -71,7 +73,8 @@ public sealed class WintunAdapter : IDisposable
             throw new InvalidOperationException("No active physical network interface with an IPv4 gateway is available yet.");
         }
 
-        ConfigureInterface(ipv4Cidr, ipv6Cidr, mtu, peerEndpoint, lanBypass, dnsServers, dnsSearchDomain);
+        ConfigureInterface(ipv4Cidr, ipv6Cidr, mtu, peerEndpoint, lanBypass, dnsServers, dnsSearchDomain, dnsServersV6);
+        IpHelperNative.FlushDnsCache();
     }
 
     public int ReceivePacket(byte[] buffer, uint timeoutMs = 200)
@@ -229,7 +232,8 @@ public sealed class WintunAdapter : IDisposable
         string peerEndpoint,
         bool lanBypass,
         IReadOnlyList<string> dnsServers,
-        string? dnsSearchDomain)
+        string? dnsSearchDomain,
+        IReadOnlyList<string>? dnsServersV6)
     {
         var (v4Ip, v4Prefix) = ParseCidr(ipv4Cidr, 32);
         var v4Mask = PrefixToMaskV4(v4Prefix);
@@ -254,13 +258,12 @@ public sealed class WintunAdapter : IDisposable
         }
         RunNetshBatch(initCmds);
 
-        // Configure connection-specific DNS search suffix (e.g. home.xconflictionx.cc) asynchronously
-        // so spawning powershell.exe never adds 1.5-2.5s of blocking latency to tunnel connect/reconnect.
-        var cleanSuffix = (dnsSearchDomain ?? "").Trim().Trim('.');
-        if (cleanSuffix.Length > 0 && cleanSuffix.All(c => char.IsLetterOrDigit(c) || c == '.' || c == '-'))
-        {
-            _ = Task.Run(() => RunPowerShell($"Set-DnsClient -InterfaceAlias '{AdapterName}' -ConnectionSpecificSuffix '{cleanSuffix}' -ErrorAction SilentlyContinue"));
-        }
+        // Explicitly clear any stale ConnectionSpecificSuffix on the persistent Wintun adapter.
+        // Setting a private domain (e.g. home.xconflictionx.cc) as the adapter search suffix causes
+        // Windows to append it to "wpad" and to every NXDOMAIN lookup, which wildcard-resolves to
+        // the LAN server and stalls Chromium/Spotify/WinHTTP requests in SynSent timeouts.
+        // Split-DNS for explicit FQDNs (*.privateDomain) is handled directly in OutboundPump.
+        _ = Task.Run(() => RunPowerShell($"Set-DnsClient -InterfaceAlias '{AdapterName}' -ConnectionSpecificSuffix '' -ErrorAction SilentlyContinue"));
 
         // Lookup Wintun interface index
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
@@ -306,6 +309,22 @@ public sealed class WintunAdapter : IDisposable
             routeCmds.Add($"interface ipv6 set address interface=\"{AdapterName}\" address={v6Ip}/{v6Prefix} store=active");
             routeCmds.Add($"interface ipv6 set subinterface \"{AdapterName}\" mtu={mtu} store=active");
             routeCmds.Add($"interface ipv6 set interface \"{AdapterName}\" metric=5 store=active");
+
+            // Always assign IPv6 DNS on the tunnel adapter so Windows Dnscache prefers Wintun (metric=5)
+            // instead of leaking DNS queries to a physical NIC's IPv6 DNS (e.g., ULA fd88::/fc00::),
+            // which would bypass InboundPump's split-tunnel route/AAAA handling.
+            if (dnsServersV6 is { Count: > 0 })
+            {
+                routeCmds.Add($"interface ipv6 set dns name=\"{AdapterName}\" static {dnsServersV6[0]} validate=no");
+                for (var i = 1; i < dnsServersV6.Count; i++)
+                    routeCmds.Add($"interface ipv6 add dns name=\"{AdapterName}\" {dnsServersV6[i]} index={i + 1} validate=no");
+            }
+            else
+            {
+                routeCmds.Add($"interface ipv6 set dns name=\"{AdapterName}\" static 2606:4700:4700::1111 validate=no");
+                routeCmds.Add($"interface ipv6 add dns name=\"{AdapterName}\" 2606:4700:4700::1001 index=2 validate=no");
+            }
+
             if (lanBypass && PhysicalInterfaceIndex > 0)
             {
                 QueueRouteV6(routeCmds, "fc00::/7", "::", PhysicalInterfaceIndex, 5);
@@ -331,7 +350,16 @@ public sealed class WintunAdapter : IDisposable
         lock (_routeLock)
         {
             if (Volatile.Read(ref _disposed) != 0) return false;
-            AddRouteV4($"{ipv4}/32", PhysicalGateway, PhysicalInterfaceIndex, 5);
+            if (IpHelperNative.TryCreateHostRouteV4(ipv4, PhysicalGateway, PhysicalInterfaceIndex, 5, out var row, out var err))
+            {
+                if (err == IpHelperNative.ErrorSuccess)
+                    _nativeDynamicRoutes.Add(row);
+            }
+            else
+            {
+                // Fallback to netsh only if CreateIpForwardEntry2 failed unexpectedly.
+                AddRouteV4($"{ipv4}/32", PhysicalGateway, PhysicalInterfaceIndex, 5);
+            }
         }
         return true;
     }
@@ -490,10 +518,13 @@ public sealed class WintunAdapter : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
         List<string> deleteCmds;
+        List<IpHelperNative.MibIpForwardRow2> nativeRoutes;
         lock (_routeLock)
         {
             deleteCmds = [.. _addedRouteCommands];
             _addedRouteCommands.Clear();
+            nativeRoutes = [.. _nativeDynamicRoutes];
+            _nativeDynamicRoutes.Clear();
             if (!string.IsNullOrEmpty(_managedSiteTunnelDeleteCmd))
             {
                 deleteCmds.Add(_managedSiteTunnelDeleteCmd);
@@ -501,8 +532,11 @@ public sealed class WintunAdapter : IDisposable
                 _managedSiteTunnelIp = null;
             }
         }
+        foreach (var row in nativeRoutes)
+            IpHelperNative.TryDeleteRoute(row);
         if (deleteCmds.Count > 0)
             RunNetshBatch(deleteCmds);
+        IpHelperNative.FlushDnsCache();
 
         if (_session != 0)
         {
