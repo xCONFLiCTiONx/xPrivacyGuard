@@ -185,4 +185,53 @@
     configurable: true,
     value: protectionLayers
   });
+
+  // Guard against popunders and window.open redirects (e.g., 1337x -> Stripchat)
+  (() => {
+    const originalOpen = window.open;
+    const blockedPopunderDomains = /stripchat|exoclick|popads|popcash|juicyads|propellerads|trafficjunky|adsterra|clck\.ru/i;
+
+    window.open = function (url, target, features) {
+      const targetUrl = typeof url === "string" ? url : (url && url.toString ? url.toString() : "");
+
+      if (targetUrl && blockedPopunderDomains.test(targetUrl)) {
+        console.warn("xPrivacyGuard: Blocked popunder window.open to:", targetUrl);
+        return null;
+      }
+
+      if (location.hostname.includes("1337x")) {
+        const isAdOrBlank = !targetUrl || targetUrl === "about:blank" || blockedPopunderDomains.test(targetUrl);
+        if (isAdOrBlank) {
+          console.warn("xPrivacyGuard: Neutralized 1337x popunder call:", targetUrl);
+          return null;
+        }
+      }
+
+      return originalOpen.apply(this, arguments);
+    };
+
+    if (location.hostname.includes("1337x")) {
+      window.addEventListener(
+        "click",
+        (e) => {
+          const target = e.target;
+          if (!target || !(target instanceof HTMLElement)) return;
+
+          // Stripchat / popunder overlay detection (transparent fixed/absolute containers with high z-index)
+          const style = window.getComputedStyle(target);
+          const isFixedOverlay =
+            (style.position === "fixed" || style.position === "absolute") &&
+            (parseInt(style.zIndex, 10) > 1000 || style.zIndex === "2147483647");
+
+          if (isFixedOverlay && !target.closest("a[href], button, input, select, textarea")) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            target.remove();
+            console.warn("xPrivacyGuard: Intercepted and removed 1337x popunder overlay element");
+          }
+        },
+        true
+      );
+    }
+  })();
 })();

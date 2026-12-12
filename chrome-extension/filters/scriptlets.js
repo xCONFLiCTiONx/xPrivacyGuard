@@ -54,6 +54,18 @@
       });
       return observeAddedNodes(apply);
     }
+
+    if (rule.name === "no-window-open" || rule.name === "prevent-window-open") {
+      try {
+        window.open = function () {
+          console.warn("xPrivacyGuard: Scriptlet blocked window.open");
+          return null;
+        };
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
     return false;
   }
 
