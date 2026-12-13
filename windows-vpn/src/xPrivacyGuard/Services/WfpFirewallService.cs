@@ -23,7 +23,10 @@ public sealed class WfpFirewallService : IDisposable
     private readonly ConcurrentDictionary<string, byte> _permittedRemoteIps = new();
     private ulong _siteTunnelFilterId;
     private string? _siteTunnelBypassIp;
-    private readonly ConcurrentDictionary<ulong, byte> _allowedAdapterLuids = new();
+    private readonly Dictionary<ulong, (ulong V4Id, ulong V6Id)> _allowedAdapterFilterIds = new();
+    private readonly Dictionary<string, (ulong V4Id, ulong V6Id)> _excludedExeFilterIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ulong> _customCidrFilterIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ulong> _systemProxyFilterIds = new(StringComparer.OrdinalIgnoreCase);
 
     public bool IsActive => _engine != 0 && Volatile.Read(ref _disposed) == 0;
 
@@ -31,13 +34,14 @@ public sealed class WfpFirewallService : IDisposable
         ulong tunnelLuid,
         bool killSwitchEnabled,
         bool lanBypassEnabled,
-        IReadOnlyCollection<string> excludedExecutables)
+        IReadOnlyCollection<string> excludedExecutables,
+        string? privateDnsServer = null,
+        IReadOnlyCollection<string>? customBypassCidrs = null)
     {
         lock (_engineLock)
         {
             ClearPolicyInternal();
             _permittedRemoteIps.Clear();
-            _allowedAdapterLuids.Clear();
 
             var session = new WfpNative.FwpmSession0
             {
@@ -117,13 +121,40 @@ public sealed class WfpFirewallService : IDisposable
                     AddSubnetV6Filter("xPrivacyGuard Multicast ff00::/8", IPAddress.Parse("ff00::"), 8, WfpNative.FwpActionPermit, weight: 13);
                 }
 
-                // 4. Split-tunnel exclusions for user-excluded games, gaming clients, and streaming apps
+                if (!lanBypassEnabled && !string.IsNullOrWhiteSpace(privateDnsServer) && IPAddress.TryParse(privateDnsServer.Trim(), out var pDnsIp))
+                {
+                    if (pDnsIp.AddressFamily == AddressFamily.InterNetwork)
+                    {
+                        var b = pDnsIp.GetAddressBytes();
+                        uint hostOrder = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+                        AddSubnetV4Filter("xPrivacyGuard PrivateDNS V4", hostOrder, 0xFFFFFFFFu, WfpNative.FwpActionPermit, weight: 13);
+                    }
+                    else if (pDnsIp.AddressFamily == AddressFamily.InterNetworkV6)
+                    {
+                        AddSubnetV6Filter("xPrivacyGuard PrivateDNS V6", pDnsIp, 128, WfpNative.FwpActionPermit, weight: 13);
+                    }
+                }
+
+                // 4. Split-tunnel exclusions for user-excluded games, gaming clients, cloud sync, VPNs, and streaming apps
                 foreach (var exePath in excludedExecutables)
                 {
                     if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) continue;
                     var label = Path.GetFileName(exePath);
-                    AddAppFilter($"xPrivacyGuard Bypass {label} V4", WfpNative.FwpmLayerAleAuthConnectV4, exePath, WfpNative.FwpActionPermit, weight: 12);
-                    AddAppFilter($"xPrivacyGuard Bypass {label} V6", WfpNative.FwpmLayerAleAuthConnectV6, exePath, WfpNative.FwpActionPermit, weight: 12);
+                    var v4Id = AddAppFilterReturningId($"xPrivacyGuard Bypass {label} V4", WfpNative.FwpmLayerAleAuthConnectV4, exePath, WfpNative.FwpActionPermit, weight: 12);
+                    var v6Id = AddAppFilterReturningId($"xPrivacyGuard Bypass {label} V6", WfpNative.FwpmLayerAleAuthConnectV6, exePath, WfpNative.FwpActionPermit, weight: 12);
+                    _excludedExeFilterIds[exePath] = (v4Id, v6Id);
+                }
+
+                // 4b. Custom IP / CIDR exclusions (e.g. external proxies, custom VPN servers)
+                if (customBypassCidrs is not null)
+                {
+                    foreach (var rawCidr in customBypassCidrs)
+                    {
+                        if (!NetworkAddressHelper.TryParseIpOrCidr(rawCidr, out var net, out var prefix, out var norm)) continue;
+                        if (_customCidrFilterIds.ContainsKey(norm)) continue;
+                        var fid = AddCidrPermitReturningId($"xPrivacyGuard CIDR {norm}", net, prefix, weight: 12);
+                        if (fid != 0) _customCidrFilterIds[norm] = fid;
+                    }
                 }
 
                 // 5. Permit traffic going out of Wintun interface
@@ -153,27 +184,148 @@ public sealed class WfpFirewallService : IDisposable
     }
 
     /// <summary>
-    /// Permits all outbound connections that use any of the given adapters (by LUID) so user-selected
-    /// third-party adapters (e.g. a split-tunnel VPN) are never blocked by the kill switch.
-    /// Safe to call repeatedly; only new LUIDs add filters.
+    /// Synchronizes permitted third-party adapters (by LUID) live so user-selected or auto-detected
+    /// VPN adapters can connect alongside xPrivacyGuard and removed adapters are immediately un-permitted.
     /// </summary>
-    public void SyncAllowedAdapters(IReadOnlyCollection<ulong> luids)
+    public void SyncAllowedAdapters(IReadOnlyCollection<ulong> desiredLuids)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         lock (_engineLock)
         {
             if (_engine == 0) return;
-            foreach (var luid in luids)
+            var desiredSet = desiredLuids.Where(l => l != 0).ToHashSet();
+
+            var toRemove = _allowedAdapterFilterIds.Keys.Where(l => !desiredSet.Contains(l)).ToList();
+            foreach (var luid in toRemove)
             {
-                if (luid == 0 || !_allowedAdapterLuids.TryAdd(luid, 0)) continue;
+                var (v4Id, v6Id) = _allowedAdapterFilterIds[luid];
+                DeleteFilterQuietly(v4Id);
+                DeleteFilterQuietly(v6Id);
+                _allowedAdapterFilterIds.Remove(luid);
+            }
+
+            foreach (var luid in desiredSet)
+            {
+                if (_allowedAdapterFilterIds.ContainsKey(luid)) continue;
                 try
                 {
-                    AddInterfaceFilter($"xPrivacyGuard Allowed Adapter 0x{luid:X} V4", WfpNative.FwpmLayerAleAuthConnectV4, luid, WfpNative.FwpActionPermit, weight: 12);
-                    AddInterfaceFilter($"xPrivacyGuard Allowed Adapter 0x{luid:X} V6", WfpNative.FwpmLayerAleAuthConnectV6, luid, WfpNative.FwpActionPermit, weight: 12);
+                    var v4Id = AddInterfaceFilterReturningId($"xPrivacyGuard Allowed Adapter 0x{luid:X} V4", WfpNative.FwpmLayerAleAuthConnectV4, luid, WfpNative.FwpActionPermit, weight: 12);
+                    var v6Id = AddInterfaceFilterReturningId($"xPrivacyGuard Allowed Adapter 0x{luid:X} V6", WfpNative.FwpmLayerAleAuthConnectV6, luid, WfpNative.FwpActionPermit, weight: 12);
+                    _allowedAdapterFilterIds[luid] = (v4Id, v6Id);
                 }
-                catch { _allowedAdapterLuids.TryRemove(luid, out _); }
+                catch { /* Best-effort dynamic adapter permit. */ }
             }
         }
+    }
+
+    public void SyncExcludedExecutables(IReadOnlyCollection<string> desiredExes)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        lock (_engineLock)
+        {
+            if (_engine == 0) return;
+            var desiredSet = new HashSet<string>(
+                desiredExes.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)),
+                StringComparer.OrdinalIgnoreCase);
+
+            var toRemove = _excludedExeFilterIds.Keys.Where(p => !desiredSet.Contains(p)).ToList();
+            foreach (var exePath in toRemove)
+            {
+                var (v4Id, v6Id) = _excludedExeFilterIds[exePath];
+                DeleteFilterQuietly(v4Id);
+                DeleteFilterQuietly(v6Id);
+                _excludedExeFilterIds.Remove(exePath);
+            }
+
+            foreach (var exePath in desiredSet)
+            {
+                if (_excludedExeFilterIds.ContainsKey(exePath)) continue;
+                try
+                {
+                    var label = Path.GetFileName(exePath);
+                    var v4Id = AddAppFilterReturningId($"xPrivacyGuard Bypass {label} V4", WfpNative.FwpmLayerAleAuthConnectV4, exePath, WfpNative.FwpActionPermit, weight: 12);
+                    var v6Id = AddAppFilterReturningId($"xPrivacyGuard Bypass {label} V6", WfpNative.FwpmLayerAleAuthConnectV6, exePath, WfpNative.FwpActionPermit, weight: 12);
+                    _excludedExeFilterIds[exePath] = (v4Id, v6Id);
+                }
+                catch { /* Best-effort dynamic app permit. */ }
+            }
+        }
+    }
+
+    public void SyncCustomBypassCidrs(IReadOnlyCollection<string> desiredCidrs)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        lock (_engineLock)
+        {
+            if (_engine == 0) return;
+            var desiredMap = new Dictionary<string, (IPAddress Net, int Prefix)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in desiredCidrs)
+            {
+                if (NetworkAddressHelper.TryParseIpOrCidr(raw, out var net, out var prefix, out var norm))
+                    desiredMap[norm] = (net, prefix);
+            }
+
+            var toRemove = _customCidrFilterIds.Keys.Where(k => !desiredMap.ContainsKey(k)).ToList();
+            foreach (var norm in toRemove)
+            {
+                DeleteFilterQuietly(_customCidrFilterIds[norm]);
+                _customCidrFilterIds.Remove(norm);
+            }
+
+            foreach (var (norm, target) in desiredMap)
+            {
+                if (_customCidrFilterIds.ContainsKey(norm)) continue;
+                try
+                {
+                    var fid = AddCidrPermitReturningId($"xPrivacyGuard CIDR {norm}", target.Net, target.Prefix, weight: 12);
+                    if (fid != 0) _customCidrFilterIds[norm] = fid;
+                }
+                catch { /* Best-effort dynamic CIDR permit. */ }
+            }
+        }
+    }
+
+    public void SyncSystemProxyBypassIps(IReadOnlyCollection<string> desiredIpv4s)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        lock (_engineLock)
+        {
+            if (_engine == 0) return;
+            var desiredMap = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in desiredIpv4s)
+            {
+                if (IPAddress.TryParse(raw?.Trim(), out var ip) && NetworkAddressHelper.IsPublicRoutableIpv4(ip))
+                {
+                    var b = ip.GetAddressBytes();
+                    uint hostOrder = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+                    desiredMap[ip.ToString()] = hostOrder;
+                }
+            }
+
+            var toRemove = _systemProxyFilterIds.Keys.Where(k => !desiredMap.ContainsKey(k)).ToList();
+            foreach (var ip in toRemove)
+            {
+                DeleteFilterQuietly(_systemProxyFilterIds[ip]);
+                _systemProxyFilterIds.Remove(ip);
+            }
+
+            foreach (var (ip, hostOrder) in desiredMap)
+            {
+                if (_systemProxyFilterIds.ContainsKey(ip)) continue;
+                try
+                {
+                    var fid = AddSubnetV4FilterReturningId($"xPrivacyGuard SysProxy {ip}", hostOrder, 0xFFFFFFFFu, WfpNative.FwpActionPermit, weight: 12);
+                    if (fid != 0) _systemProxyFilterIds[ip] = fid;
+                }
+                catch { /* Best-effort dynamic system proxy permit. */ }
+            }
+        }
+    }
+
+    private void DeleteFilterQuietly(ulong filterId)
+    {
+        if (_engine == 0 || filterId == 0) return;
+        try { WfpNative.FwpmFilterDeleteById0(_engine, filterId); } catch { }
     }
 
     public void PermitDynamicBypassIpv4(string ipv4)
@@ -255,6 +407,10 @@ public sealed class WfpFirewallService : IDisposable
     {
         var handle = Interlocked.Exchange(ref _engine, 0);
         _siteTunnelFilterId = 0;
+        _allowedAdapterFilterIds.Clear();
+        _excludedExeFilterIds.Clear();
+        _customCidrFilterIds.Clear();
+        _systemProxyFilterIds.Clear();
         if (handle != 0)
         {
             try { WfpNative.FwpmEngineClose0(handle); } catch { }
@@ -268,9 +424,12 @@ public sealed class WfpFirewallService : IDisposable
     }
 
     private void AddAppFilter(string name, Guid layer, string exePath, uint action, byte weight)
+        => _ = AddAppFilterReturningId(name, layer, exePath, action, weight);
+
+    private ulong AddAppFilterReturningId(string name, Guid layer, string exePath, uint action, byte weight)
     {
         var rc = WfpNative.FwpmGetAppIdFromFileName0(exePath, out var appIdPtr);
-        if (rc != 0 || appIdPtr == 0) return;
+        if (rc != 0 || appIdPtr == 0) return 0;
         try
         {
             var cond = new WfpNative.FwpmFilterCondition0
@@ -283,7 +442,7 @@ public sealed class WfpFirewallService : IDisposable
                     ByteBlobPtr = appIdPtr
                 }
             };
-            AddFilterWithConditions(name, layer, action, weight, [cond]);
+            return AddFilterWithConditionsReturningId(name, layer, action, weight, [cond]);
         }
         finally
         {
@@ -292,6 +451,9 @@ public sealed class WfpFirewallService : IDisposable
     }
 
     private void AddInterfaceFilter(string name, Guid layer, ulong luid, uint action, byte weight)
+        => _ = AddInterfaceFilterReturningId(name, layer, luid, action, weight);
+
+    private ulong AddInterfaceFilterReturningId(string name, Guid layer, ulong luid, uint action, byte weight)
     {
         var luidPtr = Marshal.AllocHGlobal(sizeof(ulong));
         try
@@ -307,12 +469,28 @@ public sealed class WfpFirewallService : IDisposable
                     Uint64Ptr = luidPtr
                 }
             };
-            AddFilterWithConditions(name, layer, action, weight, [cond]);
+            return AddFilterWithConditionsReturningId(name, layer, action, weight, [cond]);
         }
         finally
         {
             Marshal.FreeHGlobal(luidPtr);
         }
+    }
+
+    private ulong AddCidrPermitReturningId(string name, IPAddress networkAddress, int prefixLength, byte weight)
+    {
+        if (networkAddress.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = networkAddress.GetAddressBytes();
+            uint addr = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+            uint mask = prefixLength == 0 ? 0u : 0xFFFFFFFFu << (32 - Math.Clamp(prefixLength, 0, 32));
+            return AddSubnetV4FilterReturningId(name, addr, mask, WfpNative.FwpActionPermit, weight);
+        }
+        if (networkAddress.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            return AddSubnetV6FilterReturningId(name, networkAddress, (byte)Math.Clamp(prefixLength, 0, 128), WfpNative.FwpActionPermit, weight);
+        }
+        return 0;
     }
 
     private void AddSubnetV4Filter(string name, uint addr, uint mask, uint action, byte weight)
@@ -344,7 +522,10 @@ public sealed class WfpFirewallService : IDisposable
         }
     }
 
-    private unsafe void AddSubnetV6Filter(string name, IPAddress address, byte prefixLength, uint action, byte weight)
+    private void AddSubnetV6Filter(string name, IPAddress address, byte prefixLength, uint action, byte weight)
+        => _ = AddSubnetV6FilterReturningId(name, address, prefixLength, action, weight);
+
+    private unsafe ulong AddSubnetV6FilterReturningId(string name, IPAddress address, byte prefixLength, uint action, byte weight)
     {
         var addrMaskPtr = Marshal.AllocHGlobal(Marshal.SizeOf<WfpNative.FwpV6AddrAndMask>());
         try
@@ -365,7 +546,7 @@ public sealed class WfpFirewallService : IDisposable
                     V6AddrMaskPtr = addrMaskPtr
                 }
             };
-            AddFilterWithConditions(name, WfpNative.FwpmLayerAleAuthConnectV6, action, weight, [cond]);
+            return AddFilterWithConditionsReturningId(name, WfpNative.FwpmLayerAleAuthConnectV6, action, weight, [cond]);
         }
         finally
         {

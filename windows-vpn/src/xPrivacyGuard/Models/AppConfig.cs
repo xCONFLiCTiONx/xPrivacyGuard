@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -204,9 +205,14 @@ public sealed class SplitTunnelConfig
     public bool BypassTubi { get; set; } = true;
     public bool BypassGamingClients { get; set; } = true;
     public bool BypassPhoneLink { get; set; } = true;
+    public bool BypassOneDrive { get; set; } = true;
+    public bool BypassGoogleDrive { get; set; } = true;
+    public bool BypassOtherVpns { get; set; } = true;
+    public bool BypassSystemProxy { get; set; } = true;
     public bool BypassProxyTraffic { get; set; } = true;
     public List<string> CustomExcludedDomains { get; set; } = [];
     public List<string> CustomExcludedExecutables { get; set; } = [];
+    public List<string> CustomExcludedIpsOrCidrs { get; set; } = [];
 
     private static readonly string[] PhoneLinkDomains =
     [
@@ -292,6 +298,53 @@ public sealed class SplitTunnelConfig
     private static readonly string[] EspnPlusDomains =
         ["espn.com", "espn.go.com", "espncdn.com", "bamgrid.com", "dssott.com", "dtci.technology"];
 
+    private static readonly string[] OneDriveDomains =
+    [
+        "onedrive.live.com",
+        "onedrive.com",
+        "1drv.ms",
+        "1drv.com",
+        "livefilestore.com",
+        "storage.live.com",
+        "d.docs.live.net",
+        "microsoftpersonalcontent.com",
+        "sharepoint.com",
+        "sharepointonline.com",
+        "svc.ms",
+        "odc.officeapps.live.com"
+    ];
+
+    private static readonly string[] OneDrivePreResolveHosts =
+    [
+        "onedrive.live.com",
+        "api.onedrive.com",
+        "skyapi.onedrive.live.com",
+        "storage.live.com"
+    ];
+
+    private static readonly string[] GoogleDriveDomains =
+    [
+        "drive.google.com",
+        "drive.usercontent.google.com",
+        "googleusercontent.com",
+        "www.googleapis.com",
+        "storage.googleapis.com",
+        "drivefrontend-pa.googleapis.com",
+        "driveactivity.googleapis.com",
+        "oauth2.googleapis.com",
+        "clients6.google.com",
+        "docs.google.com"
+    ];
+
+    private static readonly string[] GoogleDrivePreResolveHosts =
+    [
+        "drive.google.com",
+        "www.googleapis.com",
+        "storage.googleapis.com",
+        "drivefrontend-pa.googleapis.com",
+        "oauth2.googleapis.com"
+    ];
+
     private static readonly string[] GamingDomains =
     [
         "steampowered.com", "steamcommunity.com", "steamcontent.com", "steamstatic.com", "steamgames.com",
@@ -326,17 +379,27 @@ public sealed class SplitTunnelConfig
         if (BypassTubi) foreach (var d in TubiDomains) set.Add(d);
         if (BypassGamingClients) foreach (var d in GamingDomains) set.Add(d);
         if (BypassPhoneLink) foreach (var d in PhoneLinkDomains) set.Add(d);
+        if (BypassOneDrive) foreach (var d in OneDriveDomains) set.Add(d);
+        if (BypassGoogleDrive) foreach (var d in GoogleDriveDomains) set.Add(d);
 
         foreach (var raw in CustomExcludedDomains)
         {
-            var clean = raw.Trim().Trim('.').ToLowerInvariant();
-            if (clean.StartsWith("https://", StringComparison.Ordinal)) clean = clean[8..];
-            if (clean.StartsWith("http://", StringComparison.Ordinal)) clean = clean[7..];
-            var slash = clean.IndexOf('/');
-            if (slash >= 0) clean = clean[..slash];
+            var clean = NormalizeDomainEntry(raw);
             if (clean.Length > 0 && clean.Contains('.')) set.Add(clean);
         }
         return set;
+    }
+
+    private static string NormalizeDomainEntry(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var clean = raw.Trim().Trim('.').ToLowerInvariant();
+        if (clean.StartsWith("https://", StringComparison.Ordinal)) clean = clean[8..];
+        if (clean.StartsWith("http://", StringComparison.Ordinal)) clean = clean[7..];
+        var slash = clean.IndexOf('/');
+        if (slash >= 0) clean = clean[..slash];
+        if (clean.StartsWith("*.", StringComparison.Ordinal)) clean = clean[2..];
+        return clean;
     }
 
     public HashSet<string> GetEffectiveExcludedExecutables()
@@ -399,14 +462,179 @@ public sealed class SplitTunnelConfig
                 "CrossDeviceResume.exe");
         }
 
+        if (BypassOneDrive)
+        {
+            var oneDriveExeNames = new[]
+            {
+                "OneDrive.exe",
+                "OneDrive.App.exe",
+                "OneDriveStandaloneUpdater.exe",
+                "OneDrive.Sync.Service.exe",
+                "FileCoAuth.exe",
+                "FileSyncHelper.exe",
+                "FileSyncConfig.exe",
+                "OneDriveUpdaterService.exe",
+                "OneDriveLauncher.exe"
+            };
+            AddExecutablesInRootAndVersionDirs(set, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "OneDrive"), oneDriveExeNames);
+            AddExecutablesInRootAndVersionDirs(set, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft OneDrive"), oneDriveExeNames);
+            AddExecutablesInRootAndVersionDirs(set, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft OneDrive"), oneDriveExeNames);
+        }
+
+        if (BypassGoogleDrive)
+        {
+            var gdriveFsNames = new[]
+            {
+                "GoogleDriveFS.exe",
+                "account_export_tool.exe",
+                "dfd_mcp_server.exe",
+                "diagnostic_tool.exe",
+                "crashpad_handler.exe"
+            };
+            AddExecutablesInRootAndVersionDirs(set, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Drive File Stream"), gdriveFsNames);
+            AddExecutablesInRootAndVersionDirs(set, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Drive File Stream"), gdriveFsNames);
+
+            string[] legacyAndCustomGDrivePaths =
+            [
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Drive", "googledrivesync.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Drive", "googledrivesync.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "xPrograms", "GDriveSync", "GDriveSync.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GDriveSync", "GDriveSync.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GDriveSync", "GDriveSync.exe")
+            ];
+            foreach (var p in legacyAndCustomGDrivePaths)
+            {
+                if (File.Exists(p)) set.Add(p);
+            }
+        }
+
+        if (BypassOtherVpns)
+        {
+            var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var commonApp = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+
+            string[] knownVpnAndProxyExes =
+            [
+                Path.Combine(pf, "WireGuard", "wireguard.exe"),
+                Path.Combine(pf, "OpenVPN", "bin", "openvpn.exe"),
+                Path.Combine(pf, "OpenVPN", "bin", "openvpn-gui.exe"),
+                Path.Combine(pf, "OpenVPN", "bin", "openvpnserv.exe"),
+                Path.Combine(pf, "OpenVPN", "bin", "openvpnserv2.exe"),
+                Path.Combine(pf, "OpenVPN Connect", "OpenVPNConnect.exe"),
+                Path.Combine(pf, "OpenVPN Connect", "ovpnconnector.exe"),
+                Path.Combine(pf, "Tailscale", "tailscaled.exe"),
+                Path.Combine(pf, "Tailscale", "tailscale-ipn.exe"),
+                Path.Combine(pf, "Tailscale", "tailscale.exe"),
+                Path.Combine(pf, "Mullvad VPN", "Mullvad VPN.exe"),
+                Path.Combine(pf, "Mullvad VPN", "resources", "mullvad-daemon.exe"),
+                Path.Combine(pf, "NordVPN", "NordVPN.exe"),
+                Path.Combine(pf, "NordVPN", "nordvpn-service.exe"),
+                Path.Combine(pf, "NordVPN", "nordlynx.exe"),
+                Path.Combine(pf, "Surfshark", "Surfshark.exe"),
+                Path.Combine(pf, "Surfshark", "Surfshark.Service.exe"),
+                Path.Combine(pf, "Private Internet Access", "pia-client.exe"),
+                Path.Combine(pf, "Private Internet Access", "pia-service.exe"),
+                Path.Combine(pf, "ExpressVPN", "expressvpn-ui", "ExpressVPN.exe"),
+                Path.Combine(pf, "ExpressVPN", "services", "ExpressVpn.AppService.exe"),
+                Path.Combine(pf, "ExpressVPN", "services", "ExpressVpn.VpnService.exe"),
+                Path.Combine(commonApp, "ZeroTier", "One", "zerotier-one_x64.exe"),
+                Path.Combine(pf86, "ZeroTier", "One", "zerotier-one_x64.exe"),
+                Path.Combine(pf86, "PrivadoVPN", "PrivadoVPN.exe"),
+                Path.Combine(pf86, "PrivadoVPN", "PrivadoVPN.Service.exe"),
+                Path.Combine(pf86, "PrivadoVPN", "PrivadoVPN.Wireguard.Service.exe"),
+                Path.Combine(pf86, "PrivadoVPN", "OpenVPN", "PrivadoOpenVPN.exe"),
+                Path.Combine(pf, "PrivadoVPN", "PrivadoVPN.exe"),
+                Path.Combine(pf, "PrivadoVPN", "PrivadoVPN.Service.exe"),
+                Path.Combine(pf, "PrivadoVPN", "PrivadoVPN.Wireguard.Service.exe"),
+                Path.Combine(pf, "PrivadoVPN", "OpenVPN", "PrivadoOpenVPN.exe"),
+                Path.Combine(pf86, "Proxifier", "Proxifier.exe"),
+                Path.Combine(pf, "Proxifier", "Proxifier.exe"),
+                Path.Combine(pf, "Clash Verge", "Clash Verge.exe"),
+                Path.Combine(localApp, "Clash Verge", "Clash Verge.exe"),
+                Path.Combine(localApp, "v2rayN", "v2rayN.exe"),
+                Path.Combine(pf, "v2rayN", "v2rayN.exe"),
+                Path.Combine(localApp, "xPrograms", "SiteTunnel", "SiteTunnel.exe"),
+                Path.Combine(pf, "SiteTunnel", "SiteTunnel.exe")
+            ];
+            foreach (var p in knownVpnAndProxyExes)
+            {
+                if (File.Exists(p)) set.Add(p);
+            }
+
+            AddExecutablesInRootAndVersionDirs(set, Path.Combine(pf, "Proton", "VPN"),
+                "ProtonVPN.exe", "ProtonVPNService.exe", "ProtonVPN.WireGuardService.exe");
+        }
+
         return set;
+    }
+
+    public IReadOnlyList<string> GetNormalizedCustomExcludedCidrs()
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in CustomExcludedIpsOrCidrs)
+        {
+            if (Services.NetworkAddressHelper.TryParseIpOrCidr(raw, out _, out _, out var normalized)
+                && seen.Add(normalized))
+            {
+                result.Add(normalized);
+            }
+        }
+        return result;
     }
 
     public IReadOnlyList<string> GetPreResolveSplitTunnelHosts()
     {
         var list = new List<string>();
-        if (BypassSpotify) list.AddRange(SpotifyPreResolveHosts);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddHost(string host)
+        {
+            if (!string.IsNullOrWhiteSpace(host) && seen.Add(host))
+                list.Add(host);
+        }
+
+        if (BypassSpotify) foreach (var h in SpotifyPreResolveHosts) AddHost(h);
+        if (BypassOneDrive) foreach (var h in OneDrivePreResolveHosts) AddHost(h);
+        if (BypassGoogleDrive) foreach (var h in GoogleDrivePreResolveHosts) AddHost(h);
+
+        foreach (var raw in CustomExcludedDomains)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var trimmed = raw.Trim();
+            if (trimmed.Contains('*')) continue;
+            var clean = NormalizeDomainEntry(trimmed);
+            if (clean.Length > 0 && clean.Contains('.') && !IPAddress.TryParse(clean, out _))
+                AddHost(clean);
+        }
+
         return list;
+    }
+
+    private static void AddExecutablesInRootAndVersionDirs(
+        HashSet<string> target,
+        string rootDir,
+        params string[] exeNames)
+    {
+        try
+        {
+            if (!Directory.Exists(rootDir)) return;
+            foreach (var exeName in exeNames)
+            {
+                var direct = Path.Combine(rootDir, exeName);
+                if (File.Exists(direct)) target.Add(direct);
+            }
+            foreach (var subDir in Directory.EnumerateDirectories(rootDir))
+            {
+                foreach (var exeName in exeNames)
+                {
+                    var nested = Path.Combine(subDir, exeName);
+                    if (File.Exists(nested)) target.Add(nested);
+                }
+            }
+        }
+        catch { /* Best-effort bounded discovery. */ }
     }
 
     private static void AddDiscoveredExecutables(

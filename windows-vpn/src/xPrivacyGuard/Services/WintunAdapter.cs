@@ -23,6 +23,8 @@ public sealed class WintunAdapter : IDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _dynamicBypassIps = new();
     private string? _managedSiteTunnelIp;
     private string? _managedSiteTunnelDeleteCmd;
+    private readonly Dictionary<string, string> _customCidrRoutes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _systemProxyRoutes = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _routeLock = new();
 
     public ulong InterfaceLuid { get; private set; }
@@ -39,7 +41,8 @@ public sealed class WintunAdapter : IDisposable
         bool lanBypass,
         IReadOnlyList<string> dnsServers,
         string? dnsSearchDomain = null,
-        IReadOnlyList<string>? dnsServersV6 = null)
+        IReadOnlyList<string>? dnsServersV6 = null,
+        string? privateDnsServer = null)
     {
         var guid = AdapterGuid;
         _adapter = WintunNative.WintunOpenAdapter(AdapterName);
@@ -73,7 +76,7 @@ public sealed class WintunAdapter : IDisposable
             throw new InvalidOperationException("No active physical network interface with an IPv4 gateway is available yet.");
         }
 
-        ConfigureInterface(ipv4Cidr, ipv6Cidr, mtu, peerEndpoint, lanBypass, dnsServers, dnsSearchDomain, dnsServersV6);
+        ConfigureInterface(ipv4Cidr, ipv6Cidr, mtu, peerEndpoint, lanBypass, dnsServers, dnsSearchDomain, dnsServersV6, privateDnsServer);
         IpHelperNative.FlushDnsCache();
     }
 
@@ -132,7 +135,8 @@ public sealed class WintunAdapter : IDisposable
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (nic.OperationalStatus != OperationalStatus.Up) continue;
-                if (nic.Name.Equals(AdapterName, StringComparison.OrdinalIgnoreCase)) continue;
+                var nicName = nic.Name ?? "";
+                if (nicName.Equals(AdapterName, StringComparison.OrdinalIgnoreCase)) continue;
                 if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
 
                 var props = nic.GetIPProperties();
@@ -159,7 +163,27 @@ public sealed class WintunAdapter : IDisposable
                                 || desc.Contains("WSL", StringComparison.OrdinalIgnoreCase)
                                 || desc.Contains("TAP-", StringComparison.OrdinalIgnoreCase)
                                 || desc.Contains("Wintun", StringComparison.OrdinalIgnoreCase)
-                                || desc.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase);
+                                || desc.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("OpenVPN", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("WireGuard", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("Tailscale", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("ZeroTier", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("NordLynx", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("Privado", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("Proton", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("Mullvad", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("Surfshark", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("ExpressVPN", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("VPN", StringComparison.OrdinalIgnoreCase)
+                                || desc.Contains("Tunnel", StringComparison.OrdinalIgnoreCase)
+                                || nicName.Contains("OpenVPN", StringComparison.OrdinalIgnoreCase)
+                                || nicName.Contains("WireGuard", StringComparison.OrdinalIgnoreCase)
+                                || nicName.Contains("Tailscale", StringComparison.OrdinalIgnoreCase)
+                                || nicName.Contains("ZeroTier", StringComparison.OrdinalIgnoreCase)
+                                || nicName.Contains("Privado", StringComparison.OrdinalIgnoreCase)
+                                || nicName.Contains("Proton", StringComparison.OrdinalIgnoreCase)
+                                || nicName.Contains("Mullvad", StringComparison.OrdinalIgnoreCase)
+                                || nicName.Contains("VPN", StringComparison.OrdinalIgnoreCase);
 
                 if (!isVirtual && nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
                         or NetworkInterfaceType.Wireless80211
@@ -233,7 +257,8 @@ public sealed class WintunAdapter : IDisposable
         bool lanBypass,
         IReadOnlyList<string> dnsServers,
         string? dnsSearchDomain,
-        IReadOnlyList<string>? dnsServersV6)
+        IReadOnlyList<string>? dnsServersV6,
+        string? privateDnsServer)
     {
         var (v4Ip, v4Prefix) = ParseCidr(ipv4Cidr, 32);
         var v4Mask = PrefixToMaskV4(v4Prefix);
@@ -258,12 +283,13 @@ public sealed class WintunAdapter : IDisposable
         }
         RunNetshBatch(initCmds);
 
-        // Explicitly clear any stale ConnectionSpecificSuffix on the persistent Wintun adapter.
-        // Setting a private domain (e.g. home.xconflictionx.cc) as the adapter search suffix causes
+        // Explicitly clear any stale ConnectionSpecificSuffix on the persistent Wintun adapter,
+        // and install native Windows NRPT split-DNS rules for the user's private domain so Windows
+        // Dnscache routes private lookups directly over the LAN NIC without touching Wintun.
+        // Setting a private domain (e.g. internal.example.com) as the adapter search suffix causes
         // Windows to append it to "wpad" and to every NXDOMAIN lookup, which wildcard-resolves to
         // the LAN server and stalls Chromium/Spotify/WinHTTP requests in SynSent timeouts.
-        // Split-DNS for explicit FQDNs (*.privateDomain) is handled directly in OutboundPump.
-        _ = Task.Run(() => RunPowerShell($"Set-DnsClient -InterfaceAlias '{AdapterName}' -ConnectionSpecificSuffix '' -ErrorAction SilentlyContinue"));
+        ConfigurePrivateDomainNrpt(dnsSearchDomain, privateDnsServer);
 
         // Lookup Wintun interface index
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
@@ -340,11 +366,45 @@ public sealed class WintunAdapter : IDisposable
         RunNetshBatch(routeCmds);
     }
 
+    public static void ApplySplitDnsNrptLive(string? privateDomain, string? privateDnsServer)
+    {
+        ConfigurePrivateDomainNrpt(privateDomain, privateDnsServer);
+        IpHelperNative.FlushDnsCache();
+    }
+
+    public static void CleanupSplitDnsNrptRules()
+    {
+        RunPowerShell("Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'xPrivacyGuard-SplitDNS' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue");
+    }
+
+    private static void ConfigurePrivateDomainNrpt(string? privateDomain, string? privateDnsServer)
+    {
+        var cleanDomain = (privateDomain ?? "").Trim().Trim('.').ToLowerInvariant();
+        var domainValid = cleanDomain.Length > 0
+                          && cleanDomain.All(c => char.IsLetterOrDigit(c) || c is '.' or '-')
+                          && cleanDomain.Contains('.');
+
+        var cleanServer = (privateDnsServer ?? "").Trim();
+        var serverValid = IPAddress.TryParse(cleanServer, out var parsedServer);
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"Set-DnsClient -InterfaceAlias '{AdapterName}' -ConnectionSpecificSuffix '' -ErrorAction SilentlyContinue; ");
+        sb.Append("Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'xPrivacyGuard-SplitDNS' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue");
+
+        if (domainValid && serverValid && parsedServer is not null)
+        {
+            var serverLit = parsedServer.ToString();
+            sb.Append($"; Add-DnsClientNrptRule -Namespace '.{cleanDomain}' -NameServers '{serverLit}' -Comment 'xPrivacyGuard-SplitDNS' -ErrorAction SilentlyContinue | Out-Null");
+        }
+
+        RunPowerShell(sb.ToString());
+    }
+
     public bool AddDynamicBypassIp(string ipv4)
     {
         if (Volatile.Read(ref _disposed) != 0) return false;
         if (string.IsNullOrEmpty(PhysicalGateway) || PhysicalInterfaceIndex <= 0) return false;
-        if (!IPAddress.TryParse(ipv4, out var addr) || addr.AddressFamily != AddressFamily.InterNetwork) return false;
+        if (!IPAddress.TryParse(ipv4, out var addr) || !NetworkAddressHelper.IsPublicRoutableIpv4(addr)) return false;
         if (!_dynamicBypassIps.TryAdd(ipv4, 0)) return false;
 
         lock (_routeLock)
@@ -400,6 +460,67 @@ public sealed class WintunAdapter : IDisposable
                 _managedSiteTunnelIp = cleanIp;
             }
         }
+    }
+
+    public void SyncCustomBypassCidrs(IEnumerable<string> normalizedCidrs)
+        => SyncPhysicalRouteTable(_customCidrRoutes, normalizedCidrs, isCidrInput: true);
+
+    public void SyncSystemProxyBypassIps(IEnumerable<string> ipv4s)
+        => SyncPhysicalRouteTable(_systemProxyRoutes, ipv4s, isCidrInput: false);
+
+    private void SyncPhysicalRouteTable(
+        Dictionary<string, string> routeMap,
+        IEnumerable<string> rawTargets,
+        bool isCidrInput)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var desired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in rawTargets)
+        {
+            if (isCidrInput)
+            {
+                if (NetworkAddressHelper.TryParseIpOrCidr(raw, out var net, out _, out var norm)
+                    && net.AddressFamily == AddressFamily.InterNetwork
+                    && NetworkAddressHelper.IsPublicRoutableIpv4(net))
+                {
+                    desired.Add(norm);
+                }
+            }
+            else
+            {
+                if (IPAddress.TryParse(raw?.Trim(), out var ip) && NetworkAddressHelper.IsPublicRoutableIpv4(ip))
+                {
+                    desired.Add($"{ip}/32");
+                }
+            }
+        }
+
+        var commands = new List<string>();
+        lock (_routeLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+
+            var toRemove = routeMap.Keys.Where(k => !desired.Contains(k)).ToList();
+            foreach (var key in toRemove)
+            {
+                commands.Add(routeMap[key]);
+                routeMap.Remove(key);
+            }
+
+            if (!string.IsNullOrEmpty(PhysicalGateway) && PhysicalInterfaceIndex > 0)
+            {
+                foreach (var prefix in desired)
+                {
+                    if (routeMap.ContainsKey(prefix)) continue;
+                    commands.Add($"interface ipv4 add route {prefix} interface={PhysicalInterfaceIndex} nexthop={PhysicalGateway} metric=5 store=active");
+                    routeMap[prefix] = $"interface ipv4 delete route {prefix} interface={PhysicalInterfaceIndex} nexthop={PhysicalGateway} store=active";
+                }
+            }
+        }
+
+        if (commands.Count > 0)
+            RunNetshBatch(commands);
     }
 
     private void QueueRouteV4(List<string> batch, string prefix, string nextHop, int ifIndex, int metric)
@@ -531,11 +652,22 @@ public sealed class WintunAdapter : IDisposable
                 _managedSiteTunnelDeleteCmd = null;
                 _managedSiteTunnelIp = null;
             }
+            if (_customCidrRoutes.Count > 0)
+            {
+                deleteCmds.AddRange(_customCidrRoutes.Values);
+                _customCidrRoutes.Clear();
+            }
+            if (_systemProxyRoutes.Count > 0)
+            {
+                deleteCmds.AddRange(_systemProxyRoutes.Values);
+                _systemProxyRoutes.Clear();
+            }
         }
         foreach (var row in nativeRoutes)
             IpHelperNative.TryDeleteRoute(row);
         if (deleteCmds.Count > 0)
             RunNetshBatch(deleteCmds);
+        CleanupSplitDnsNrptRules();
         IpHelperNative.FlushDnsCache();
 
         if (_session != 0)

@@ -12,6 +12,53 @@ public static class PacketInspector
     private const byte ProtoIcmp = 1;
     private const byte ProtoUdp = 17;
 
+    /// <summary>
+    /// Fast zero-allocation check for packets addressed to RFC1918, loopback, link-local,
+    /// multicast, or IPv6 ULA/link-local destinations so private LAN / xServer traffic
+    /// is never sent out over the Cloudflare MASQUE tunnel.
+    /// </summary>
+    public static bool IsPrivateOrLocalDestination(byte[] packet, int length)
+    {
+        if (length < 20 || length > packet.Length) return false;
+        var version = (packet[0] >> 4) & 0x0F;
+        if (version == 4)
+        {
+            var b0 = packet[16];
+            var b1 = packet[17];
+            return b0 == 0
+                   || b0 == 10
+                   || b0 == 127
+                   || (b0 == 169 && b1 == 254)
+                   || (b0 == 172 && b1 >= 16 && b1 <= 31)
+                   || (b0 == 192 && b1 == 168)
+                   || b0 >= 224;
+        }
+        if (version == 6)
+        {
+            if (length < 40) return false;
+            var b0 = packet[24];
+            var b1 = packet[25];
+            // fe80::/10 link-local
+            if (b0 == 0xFE && (b1 & 0xC0) == 0x80) return true;
+            // fc00::/7 ULA (includes fd00::/8)
+            if ((b0 & 0xFE) == 0xFC) return true;
+            // ff00::/8 multicast
+            if (b0 == 0xFF) return true;
+            // :: and ::1 loopback
+            var anyNonZero = false;
+            for (var i = 24; i < 39; i++)
+            {
+                if (packet[i] != 0)
+                {
+                    anyNonZero = true;
+                    break;
+                }
+            }
+            if (!anyNonZero && (packet[39] == 0 || packet[39] == 1)) return true;
+        }
+        return false;
+    }
+
     public static (string QName, byte[] DnsQueryPayload)? ParseOutboundDnsQuery(byte[] packet, int length)
     {
         if (length < 40 || length > packet.Length) return null;

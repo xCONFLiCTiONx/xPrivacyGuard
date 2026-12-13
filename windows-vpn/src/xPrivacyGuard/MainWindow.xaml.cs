@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -63,6 +65,8 @@ public partial class MainWindow : Window
         _vpnEngine.StateChanged += OnVpnStateChanged;
         _vpnEngine.ProxyBypassIpChanged += ip =>
             Dispatcher.BeginInvoke(() => UpdateProxyBypassStatusUi(_settings.SplitTunnel.BypassProxyTraffic, ip));
+        _vpnEngine.SystemProxyBypassChanged += summary =>
+            Dispatcher.BeginInvoke(() => UpdateSystemProxyStatusUi(_settings.SplitTunnel.BypassSystemProxy, summary));
         _vpnEngine.TrafficLogged += OnTrafficLogged;
         _vpnEngine.IdentityEnrolled += OnIdentityEnrolled;
 
@@ -166,27 +170,33 @@ public partial class MainWindow : Window
 
         // Split Tunnel Exclusions
         var split = _settings.SplitTunnel;
-        SplitNetflixCheck.IsChecked = split.BypassNetflix;
-        SplitHuluCheck.IsChecked = split.BypassHulu;
-        SplitPrimeVideoCheck.IsChecked = split.BypassPrimeVideo;
-        SplitDisneyPlusCheck.IsChecked = split.BypassDisneyPlus;
-        SplitMaxCheck.IsChecked = split.BypassMax;
-        SplitAppleTvCheck.IsChecked = split.BypassAppleTv;
-        SplitAppleOneCheck.IsChecked = split.BypassAppleOne;
-        SplitPeacockCheck.IsChecked = split.BypassPeacock;
-        SplitYouTubeCheck.IsChecked = split.BypassYouTube;
-        SplitYouTubeTvCheck.IsChecked = split.BypassYouTubeTv;
-        SplitSlingTvCheck.IsChecked = split.BypassSlingTv;
-        SplitPlutoCheck.IsChecked = split.BypassPlutoTv;
-        SplitParamountPlusCheck.IsChecked = split.BypassParamountPlus;
-        SplitEspnPlusCheck.IsChecked = split.BypassEspnPlus;
-        SplitSpotifyCheck.IsChecked = split.BypassSpotify;
-        SplitTubiCheck.IsChecked = split.BypassTubi;
-        SplitPhoneLinkCheck.IsChecked = split.BypassPhoneLink;
-        SplitGamingCheck.IsChecked = split.BypassGamingClients;
-        SplitProxyTrafficCheck.IsChecked = split.BypassProxyTraffic;
+        SplitOneDriveChip.IsChecked = split.BypassOneDrive;
+        SplitGoogleDriveChip.IsChecked = split.BypassGoogleDrive;
+        SplitNetflixChip.IsChecked = split.BypassNetflix;
+        SplitHuluChip.IsChecked = split.BypassHulu;
+        SplitPrimeVideoChip.IsChecked = split.BypassPrimeVideo;
+        SplitDisneyPlusChip.IsChecked = split.BypassDisneyPlus;
+        SplitMaxChip.IsChecked = split.BypassMax;
+        SplitAppleTvChip.IsChecked = split.BypassAppleTv;
+        SplitAppleOneChip.IsChecked = split.BypassAppleOne;
+        SplitPeacockChip.IsChecked = split.BypassPeacock;
+        SplitYouTubeChip.IsChecked = split.BypassYouTube;
+        SplitYouTubeTvChip.IsChecked = split.BypassYouTubeTv;
+        SplitSlingTvChip.IsChecked = split.BypassSlingTv;
+        SplitPlutoChip.IsChecked = split.BypassPlutoTv;
+        SplitParamountPlusChip.IsChecked = split.BypassParamountPlus;
+        SplitEspnPlusChip.IsChecked = split.BypassEspnPlus;
+        SplitSpotifyChip.IsChecked = split.BypassSpotify;
+        SplitTubiChip.IsChecked = split.BypassTubi;
+        SplitPhoneLinkChip.IsChecked = split.BypassPhoneLink;
+        SplitGamingChip.IsChecked = split.BypassGamingClients;
+        SplitOtherVpnsToggle.IsChecked = split.BypassOtherVpns;
+        SplitSystemProxyToggle.IsChecked = split.BypassSystemProxy;
+        SplitProxyTrafficToggle.IsChecked = split.BypassProxyTraffic;
         UpdateProxyBypassStatusUi(split.BypassProxyTraffic, _vpnEngine.ActiveProxyBypassIp);
-        SplitDomainsBox.Text = string.Join(Environment.NewLine, split.CustomExcludedDomains);
+        UpdateSystemProxyStatusUi(split.BypassSystemProxy, _vpnEngine.ActiveSystemProxySummary);
+        RefreshCustomCidrList();
+        RefreshSplitDomainsList();
         RefreshSplitAppsList();
 
         // Security & Settings
@@ -195,6 +205,8 @@ public partial class MainWindow : Window
         StartWithWindowsCheck.IsChecked = _startupManager.IsEnabled();
         LanBypassCheck.IsChecked = _settings.LanBypassEnabled;
         PopulateAllowedAdapters();
+        UpdateLanProtectionBanner();
+        UpdateExclusionBadges();
 
         RefreshLocalPosture();
         ApplySnapshotToUi(_vpnEngine.Snapshot);
@@ -230,6 +242,7 @@ public partial class MainWindow : Window
         StatsView.Visibility = tag == "Stats" ? Visibility.Visible : Visibility.Collapsed;
         CloudflareView.Visibility = tag == "Cloudflare" ? Visibility.Visible : Visibility.Collapsed;
         DnsView.Visibility = tag == "Dns" ? Visibility.Visible : Visibility.Collapsed;
+        ExclusionsView.Visibility = tag == "Exclusions" ? Visibility.Visible : Visibility.Collapsed;
         SecurityView.Visibility = tag == "Security" ? Visibility.Visible : Visibility.Collapsed;
 
         // Keep Home screen clean & uncluttered like Android HomeScreen
@@ -240,7 +253,8 @@ public partial class MainWindow : Window
             "Stats" => ("Stats & Activity", "Live MASQUE telemetry, tunnel address, and split-tunnel bypass log"),
             "Cloudflare" => ("Cloudflare One", "Zero Trust team sign-in, device enrollment, and MASQUE transport"),
             "Dns" => ("Zero Trust DNS", "Cloudflare Gateway DNS Location and Split/Private LAN DNS"),
-            "Security" => ("Settings & Split Tunnel", "Exclude streaming services & games, sync xSecurity posture, and preferences"),
+            "Exclusions" => ("Exclusions", "Cloud sync, streaming, proxies, other VPNs, and local LAN isolation"),
+            "Security" => ("Settings", "xSecurity posture sync, startup preferences, and configuration backup"),
             _ => ("Home", "Always-on Cloudflare One MASQUE tunnel")
         };
     }
@@ -437,70 +451,325 @@ public partial class MainWindow : Window
 
     // --- Split Tunnel Exclusions ---
 
+    private sealed record SplitAppDisplayItem(string FileName, string DirectoryPath, string FullPath);
+
+    private void ExclSubTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || sender is not System.Windows.Controls.RadioButton rb || rb.Tag is not string tag) return;
+        ExclPresetsPanel.Visibility = tag == "Presets" ? Visibility.Visible : Visibility.Collapsed;
+        ExclProxiesPanel.Visibility = tag == "Proxies" ? Visibility.Visible : Visibility.Collapsed;
+        ExclCustomPanel.Visibility = tag == "Custom" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OpenDnsFromExclusions_Click(object sender, RoutedEventArgs e)
+        => NavDns.IsChecked = true;
+
+    private void CloudSyncAll_Click(object sender, RoutedEventArgs e) => SetCloudSyncChips(true);
+    private void CloudSyncNone_Click(object sender, RoutedEventArgs e) => SetCloudSyncChips(false);
+
+    private void SetCloudSyncChips(bool enabled)
+    {
+        _isInitializing = true;
+        SplitOneDriveChip.IsChecked = enabled;
+        SplitGoogleDriveChip.IsChecked = enabled;
+        _isInitializing = false;
+        SplitPreset_Changed(this, new RoutedEventArgs());
+    }
+
+    private void StreamingAll_Click(object sender, RoutedEventArgs e) => SetStreamingChips(true);
+    private void StreamingNone_Click(object sender, RoutedEventArgs e) => SetStreamingChips(false);
+
+    private void SetStreamingChips(bool enabled)
+    {
+        _isInitializing = true;
+        SplitNetflixChip.IsChecked = enabled;
+        SplitHuluChip.IsChecked = enabled;
+        SplitPrimeVideoChip.IsChecked = enabled;
+        SplitDisneyPlusChip.IsChecked = enabled;
+        SplitMaxChip.IsChecked = enabled;
+        SplitAppleTvChip.IsChecked = enabled;
+        SplitAppleOneChip.IsChecked = enabled;
+        SplitPeacockChip.IsChecked = enabled;
+        SplitYouTubeChip.IsChecked = enabled;
+        SplitYouTubeTvChip.IsChecked = enabled;
+        SplitSlingTvChip.IsChecked = enabled;
+        SplitPlutoChip.IsChecked = enabled;
+        SplitParamountPlusChip.IsChecked = enabled;
+        SplitEspnPlusChip.IsChecked = enabled;
+        SplitSpotifyChip.IsChecked = enabled;
+        SplitTubiChip.IsChecked = enabled;
+        _isInitializing = false;
+        SplitPreset_Changed(this, new RoutedEventArgs());
+    }
+
     private void SplitPreset_Changed(object sender, RoutedEventArgs e)
     {
         if (_isInitializing) return;
         var split = _settings.SplitTunnel;
-        split.BypassNetflix = SplitNetflixCheck.IsChecked == true;
-        split.BypassHulu = SplitHuluCheck.IsChecked == true;
-        split.BypassPrimeVideo = SplitPrimeVideoCheck.IsChecked == true;
-        split.BypassDisneyPlus = SplitDisneyPlusCheck.IsChecked == true;
-        split.BypassMax = SplitMaxCheck.IsChecked == true;
-        split.BypassAppleTv = SplitAppleTvCheck.IsChecked == true;
-        split.BypassAppleOne = SplitAppleOneCheck.IsChecked == true;
-        split.BypassPeacock = SplitPeacockCheck.IsChecked == true;
-        split.BypassYouTube = SplitYouTubeCheck.IsChecked == true;
-        split.BypassYouTubeTv = SplitYouTubeTvCheck.IsChecked == true;
-        split.BypassSlingTv = SplitSlingTvCheck.IsChecked == true;
-        split.BypassPlutoTv = SplitPlutoCheck.IsChecked == true;
-        split.BypassParamountPlus = SplitParamountPlusCheck.IsChecked == true;
-        split.BypassEspnPlus = SplitEspnPlusCheck.IsChecked == true;
-        split.BypassSpotify = SplitSpotifyCheck.IsChecked == true;
-        split.BypassTubi = SplitTubiCheck.IsChecked == true;
-        split.BypassPhoneLink = SplitPhoneLinkCheck.IsChecked == true;
-        split.BypassGamingClients = SplitGamingCheck.IsChecked == true;
-        split.BypassProxyTraffic = SplitProxyTrafficCheck.IsChecked == true;
-        _vpnEngine.SetProxyBypassEnabled(split.BypassProxyTraffic);
-        UpdateProxyBypassStatusUi(split.BypassProxyTraffic, _vpnEngine.ActiveProxyBypassIp);
+        split.BypassOneDrive = SplitOneDriveChip.IsChecked == true;
+        split.BypassGoogleDrive = SplitGoogleDriveChip.IsChecked == true;
+        split.BypassNetflix = SplitNetflixChip.IsChecked == true;
+        split.BypassHulu = SplitHuluChip.IsChecked == true;
+        split.BypassPrimeVideo = SplitPrimeVideoChip.IsChecked == true;
+        split.BypassDisneyPlus = SplitDisneyPlusChip.IsChecked == true;
+        split.BypassMax = SplitMaxChip.IsChecked == true;
+        split.BypassAppleTv = SplitAppleTvChip.IsChecked == true;
+        split.BypassAppleOne = SplitAppleOneChip.IsChecked == true;
+        split.BypassPeacock = SplitPeacockChip.IsChecked == true;
+        split.BypassYouTube = SplitYouTubeChip.IsChecked == true;
+        split.BypassYouTubeTv = SplitYouTubeTvChip.IsChecked == true;
+        split.BypassSlingTv = SplitSlingTvChip.IsChecked == true;
+        split.BypassPlutoTv = SplitPlutoChip.IsChecked == true;
+        split.BypassParamountPlus = SplitParamountPlusChip.IsChecked == true;
+        split.BypassEspnPlus = SplitEspnPlusChip.IsChecked == true;
+        split.BypassSpotify = SplitSpotifyChip.IsChecked == true;
+        split.BypassTubi = SplitTubiChip.IsChecked == true;
+        split.BypassPhoneLink = SplitPhoneLinkChip.IsChecked == true;
+        split.BypassGamingClients = SplitGamingChip.IsChecked == true;
+        split.BypassOtherVpns = SplitOtherVpnsToggle.IsChecked == true;
+        split.BypassSystemProxy = SplitSystemProxyToggle.IsChecked == true;
+        split.BypassProxyTraffic = SplitProxyTrafficToggle.IsChecked == true;
+
         split.InvalidateCache();
         SaveSettingsSilent();
-        StatusText.Text = "Updated split-tunnel presets (proxy bypass applies live)";
+        _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
+        UpdateProxyBypassStatusUi(split.BypassProxyTraffic, _vpnEngine.ActiveProxyBypassIp);
+        UpdateSystemProxyStatusUi(split.BypassSystemProxy, _vpnEngine.ActiveSystemProxySummary);
+        UpdateExclusionBadges();
+        PopulateAllowedAdapters();
+        StatusText.Text = "Updated split-tunnel exclusions (applied live)";
+    }
+
+    private void UpdateExclusionBadges()
+    {
+        var split = _settings.SplitTunnel;
+        var cloudActive = (split.BypassOneDrive ? 1 : 0) + (split.BypassGoogleDrive ? 1 : 0);
+        CloudSyncCountText.Text = $"{cloudActive} / 2 active";
+
+        bool[] streamFlags =
+        [
+            split.BypassNetflix, split.BypassHulu, split.BypassPrimeVideo, split.BypassDisneyPlus,
+            split.BypassMax, split.BypassAppleTv, split.BypassAppleOne, split.BypassPeacock,
+            split.BypassYouTube, split.BypassYouTubeTv, split.BypassSlingTv, split.BypassPlutoTv,
+            split.BypassParamountPlus, split.BypassEspnPlus, split.BypassSpotify, split.BypassTubi
+        ];
+        var streamActive = streamFlags.Count(x => x);
+        StreamingCountText.Text = $"{streamActive} / {streamFlags.Length} active";
+
+        var gameActive = (split.BypassGamingClients ? 1 : 0) + (split.BypassPhoneLink ? 1 : 0);
+        GamingSystemCountText.Text = $"{gameActive} / 2 active";
+
+        PresetsCountBadge.Text = $"{cloudActive + streamActive + gameActive}";
+
+        var proxyCount = (split.BypassOtherVpns ? 1 : 0)
+                         + (split.BypassSystemProxy ? 1 : 0)
+                         + (split.BypassProxyTraffic ? 1 : 0)
+                         + _settings.AllowedAdapters.Count
+                         + split.CustomExcludedIpsOrCidrs.Count;
+        ProxiesCountBadge.Text = $"{proxyCount}";
+
+        var customCount = split.CustomExcludedDomains.Count + split.CustomExcludedExecutables.Count;
+        CustomCountBadge.Text = $"{customCount}";
+        ExcludedDomainsCountText.Text = $"{split.CustomExcludedDomains.Count}";
+        ExcludedAppsCountText.Text = $"{split.CustomExcludedExecutables.Count}";
+    }
+
+    private void UpdateLanProtectionBanner()
+    {
+        var lanBypass = _settings.LanBypassEnabled;
+        var dns = _settings.ZeroTrustDns;
+        if (!lanBypass)
+        {
+            LanProtectionDot.Fill = (System.Windows.Media.Brush)FindResource("Warn");
+            LanProtectionTitleText.Text = "Local LAN Bypass Disabled";
+            LanProtectionDetailText.Text = "Enable 'Bypass Local LAN Subnets' in Settings to keep local servers direct.";
+            return;
+        }
+
+        LanProtectionDot.Fill = (System.Windows.Media.Brush)FindResource("Success");
+        LanProtectionTitleText.Text = "Private LAN & Local Server Isolation Active";
+        if (dns.IsPrivateDnsConfigured)
+        {
+            LanProtectionDetailText.Text = $"Local subnets & *.{dns.PrivateDomain.Trim().Trim('.')} ({dns.PrivateDnsServer.Trim()}) stay strictly direct — never routed through Cloudflare.";
+        }
+        else
+        {
+            LanProtectionDetailText.Text = "RFC1918, IPv6 ULA, and local hostnames stay direct on your LAN — configure Split DNS in Zero Trust DNS for private domains.";
+        }
     }
 
     private void UpdateProxyBypassStatusUi(bool enabled, string? activeIp)
     {
         if (!enabled)
         {
-            ProxyBypassStatusText.Text = "Proxy traffic bypass: Disabled (all proxy connections route through Cloudflare)";
+            ProxyBypassStatusText.Text = "SiteTunnel sync: Disabled";
+            ProxyBypassStatusText.Foreground = (System.Windows.Media.Brush)FindResource("MutedText");
         }
         else if (!string.IsNullOrWhiteSpace(activeIp))
         {
-            ProxyBypassStatusText.Text = $"Active proxy bypass: {activeIp}/32 (auto-managed by SiteTunnel)";
+            ProxyBypassStatusText.Text = $"Active SiteTunnel bypass: {activeIp}/32 (auto-managed)";
+            ProxyBypassStatusText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBlue");
         }
         else
         {
-            ProxyBypassStatusText.Text = "Proxy traffic bypass: Ready (no active proxy IP excluded)";
+            ProxyBypassStatusText.Text = "SiteTunnel sync: Ready (no active proxy IP reported)";
+            ProxyBypassStatusText.Foreground = (System.Windows.Media.Brush)FindResource("MutedText");
         }
     }
 
-    private void SaveSplitDomains_Click(object sender, RoutedEventArgs e)
+    private void UpdateSystemProxyStatusUi(bool enabled, string? summary)
     {
-        var lines = SplitDomainsBox.Text
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
-            .Select(l => l.Trim())
-            .Where(l => l.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        _settings.SplitTunnel.CustomExcludedDomains = lines;
+        if (!enabled)
+        {
+            SystemProxyStatusPillText.Text = "System proxy bypass: Disabled";
+            SystemProxyStatusPillText.Foreground = (System.Windows.Media.Brush)FindResource("MutedText");
+        }
+        else if (!string.IsNullOrWhiteSpace(summary))
+        {
+            SystemProxyStatusPillText.Text = $"Bypassing system proxy: {summary}";
+            SystemProxyStatusPillText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBlue");
+        }
+        else
+        {
+            SystemProxyStatusPillText.Text = "System proxy: None active in Windows Internet Settings";
+            SystemProxyStatusPillText.Foreground = (System.Windows.Media.Brush)FindResource("MutedText");
+        }
+    }
+
+    private void RefreshCustomCidrList()
+    {
+        var items = _settings.SplitTunnel.CustomExcludedIpsOrCidrs;
+        CustomCidrList.ItemsSource = null;
+        CustomCidrList.ItemsSource = items;
+        CustomCidrEmptyText.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void CustomCidrInputBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            AddCustomCidr_Click(sender, new RoutedEventArgs());
+        }
+    }
+
+    private void AddCustomCidr_Click(object sender, RoutedEventArgs e)
+    {
+        var raw = CustomCidrInputBox.Text.Trim();
+        if (string.IsNullOrEmpty(raw)) return;
+
+        if (!NetworkAddressHelper.TryParseIpOrCidr(raw, out _, out _, out var normalized))
+        {
+            DarkMessageBox.Show(this,
+                "Enter a valid IPv4/IPv6 address or CIDR range (for example: 203.0.113.10 or 198.51.100.0/24).",
+                "xPrivacyGuard — Invalid IP / CIDR",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        var list = _settings.SplitTunnel.CustomExcludedIpsOrCidrs;
+        if (!list.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+        {
+            list.Add(normalized);
+            SaveSettingsSilent();
+            _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
+        }
+        CustomCidrInputBox.Clear();
+        RefreshCustomCidrList();
+        UpdateExclusionBadges();
+        StatusText.Text = $"Added IP/CIDR bypass {normalized}";
+    }
+
+    private void RemoveCustomCidr_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string cidr) return;
+        _settings.SplitTunnel.CustomExcludedIpsOrCidrs.RemoveAll(x => x.Equals(cidr, StringComparison.OrdinalIgnoreCase));
+        SaveSettingsSilent();
+        _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
+        RefreshCustomCidrList();
+        UpdateExclusionBadges();
+        StatusText.Text = $"Removed IP/CIDR bypass {cidr}";
+    }
+
+    private void RefreshSplitDomainsList()
+    {
+        var domains = _settings.SplitTunnel.CustomExcludedDomains;
+        SplitDomainsList.ItemsSource = null;
+        SplitDomainsList.ItemsSource = domains;
+        SplitDomainsEmptyText.Visibility = domains.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void CustomDomainInputBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            AddCustomDomain_Click(sender, new RoutedEventArgs());
+        }
+    }
+
+    private void AddCustomDomain_Click(object sender, RoutedEventArgs e)
+    {
+        var raw = CustomDomainInputBox.Text.Trim().Trim('.').ToLowerInvariant();
+        if (raw.StartsWith("https://", StringComparison.Ordinal)) raw = raw[8..];
+        if (raw.StartsWith("http://", StringComparison.Ordinal)) raw = raw[7..];
+        var slash = raw.IndexOf('/');
+        if (slash >= 0) raw = raw[..slash];
+        if (raw.StartsWith("*.", StringComparison.Ordinal)) raw = raw[2..];
+
+        if (string.IsNullOrWhiteSpace(raw) || !raw.Contains('.') || raw.Contains(' '))
+        {
+            DarkMessageBox.Show(this,
+                "Enter a valid domain name (for example: twitch.tv or proxy.example.com).",
+                "xPrivacyGuard — Invalid Domain",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        var list = _settings.SplitTunnel.CustomExcludedDomains;
+        if (!list.Contains(raw, StringComparer.OrdinalIgnoreCase))
+        {
+            list.Add(raw);
+            _settings.SplitTunnel.InvalidateCache();
+            SaveSettingsSilent();
+            _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
+        }
+        CustomDomainInputBox.Clear();
+        RefreshSplitDomainsList();
+        UpdateExclusionBadges();
+        StatusText.Text = $"Excluded domain {raw}";
+    }
+
+    private void RemoveCustomDomain_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string domain) return;
+        _settings.SplitTunnel.CustomExcludedDomains.RemoveAll(x => x.Equals(domain, StringComparison.OrdinalIgnoreCase));
         _settings.SplitTunnel.InvalidateCache();
         SaveSettingsSilent();
-        StatusText.Text = $"Saved {lines.Count} custom split-tunnel domain(s)";
+        _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
+        RefreshSplitDomainsList();
+        UpdateExclusionBadges();
+        StatusText.Text = $"Removed domain {domain}";
     }
+
+    private void SplitAppFilterBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+        => RefreshSplitAppsList();
 
     private void RefreshSplitAppsList()
     {
-        SplitAppsList.ItemsSource = null;
-        SplitAppsList.ItemsSource = _settings.SplitTunnel.CustomExcludedExecutables;
+        var filter = SplitAppFilterBox?.Text?.Trim() ?? "";
+        var all = _settings.SplitTunnel.CustomExcludedExecutables;
+        var items = all
+            .Where(p => string.IsNullOrEmpty(filter) || p.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            .Select(p => new SplitAppDisplayItem(
+                Path.GetFileName(p),
+                Path.GetDirectoryName(p) ?? "",
+                p))
+            .ToList();
+        SplitAppsList.ItemsSource = items;
+        SplitAppsEmptyText.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void AddSplitExe_Click(object sender, RoutedEventArgs e)
@@ -520,7 +789,9 @@ public partial class MainWindow : Window
                 list.Add(file);
         }
         SaveSettingsSilent();
+        _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
         RefreshSplitAppsList();
+        UpdateExclusionBadges();
         StatusText.Text = $"Excluded {dlg.FileNames.Length} executable(s) from VPN";
     }
 
@@ -560,7 +831,9 @@ public partial class MainWindow : Window
                 }
             }
             SaveSettingsSilent();
+            _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
             RefreshSplitAppsList();
+            UpdateExclusionBadges();
             StatusText.Text = $"Added {added} game executable(s) from {selectedPath}";
         }
         catch (Exception ex)
@@ -574,7 +847,9 @@ public partial class MainWindow : Window
         if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string exePath) return;
         _settings.SplitTunnel.CustomExcludedExecutables.RemoveAll(x => x.Equals(exePath, StringComparison.OrdinalIgnoreCase));
         SaveSettingsSilent();
+        _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
         RefreshSplitAppsList();
+        UpdateExclusionBadges();
     }
 
     // --- Cloudflare One Tab ---
@@ -744,6 +1019,8 @@ public partial class MainWindow : Window
         dns.PrivateDomain = DnsPrivateDomainBox.Text.Trim();
         dns.PrivateDnsServer = DnsPrivateServerBox.Text.Trim();
         SaveSettingsSilent();
+        _vpnEngine.RefreshPrivateDnsLive(_settings);
+        UpdateLanProtectionBanner();
         StatusText.Text = $"Saved DNS config ({dns.ActiveModeSummary()})";
     }
 
@@ -788,6 +1065,7 @@ public partial class MainWindow : Window
         if (_isInitializing) return;
         _settings.LanBypassEnabled = LanBypassCheck.IsChecked == true;
         SaveSettingsSilent();
+        UpdateLanProtectionBanner();
     }
 
     private void StartWithWindowsCheck_Changed(object sender, RoutedEventArgs e)
@@ -1029,30 +1307,45 @@ public partial class MainWindow : Window
     private void PopulateAllowedAdapters()
     {
         AllowedAdaptersPanel.Children.Clear();
-        var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var adapterMap = new SortedDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         try
         {
             foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
                 if (nic.Name.Equals("xPrivacyGuard", StringComparison.OrdinalIgnoreCase)) continue;
-                names.Add(nic.Name);
+                var isAutoVpn = _settings.SplitTunnel.BypassOtherVpns && VpnEngineService.IsThirdPartyVpnAdapter(nic);
+                adapterMap[nic.Name] = isAutoVpn;
             }
         }
         catch { }
-        foreach (var saved in _settings.AllowedAdapters) names.Add(saved);
-
-        foreach (var name in names)
+        foreach (var saved in _settings.AllowedAdapters)
         {
-            var cb = new System.Windows.Controls.CheckBox
+            if (!adapterMap.ContainsKey(saved))
+                adapterMap[saved] = false;
+        }
+
+        var style = (Style)FindResource("ExclusionChipStyle");
+        foreach (var (name, isAutoVpn) in adapterMap)
+        {
+            var isManual = _settings.AllowedAdapters.Contains(name, StringComparer.OrdinalIgnoreCase);
+            var chip = new ToggleButton
             {
-                Content = name,
-                Margin = new Thickness(0, 0, 0, 6),
-                IsChecked = _settings.AllowedAdapters.Contains(name, StringComparer.OrdinalIgnoreCase)
+                Style = style,
+                Content = isAutoVpn ? $"{name} (Auto)" : name,
+                Tag = name,
+                IsChecked = isManual || isAutoVpn,
+                IsEnabled = !isAutoVpn || isManual,
+                ToolTip = isAutoVpn
+                    ? "Automatically permitted by 'Other VPN Adapters & Clients'"
+                    : "Click to permit this adapter through the kill switch"
             };
-            cb.Checked += AllowedAdapter_Changed;
-            cb.Unchecked += AllowedAdapter_Changed;
-            AllowedAdaptersPanel.Children.Add(cb);
+            if (!isAutoVpn || isManual)
+            {
+                chip.Checked += AllowedAdapter_Changed;
+                chip.Unchecked += AllowedAdapter_Changed;
+            }
+            AllowedAdaptersPanel.Children.Add(chip);
         }
     }
 
@@ -1060,13 +1353,15 @@ public partial class MainWindow : Window
     {
         if (_isInitializing) return;
         _settings.AllowedAdapters = AllowedAdaptersPanel.Children
-            .OfType<System.Windows.Controls.CheckBox>()
-            .Where(c => c.IsChecked == true)
-            .Select(c => c.Content?.ToString() ?? "")
+            .OfType<ToggleButton>()
+            .Where(c => c.IsEnabled && c.IsChecked == true)
+            .Select(c => c.Tag?.ToString() ?? "")
             .Where(n => n.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         SaveSettingsSilent();
         _vpnEngine.SetAllowedAdapters(_settings.AllowedAdapters);
+        UpdateExclusionBadges();
     }
 
     private void RefreshAdapters_Click(object sender, RoutedEventArgs e) => PopulateAllowedAdapters();

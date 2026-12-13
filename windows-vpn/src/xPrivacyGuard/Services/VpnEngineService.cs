@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Threading.Channels;
+using Microsoft.Win32;
 using xPrivacyGuard.Models;
 using xPrivacyGuard.Native;
 
@@ -30,7 +32,7 @@ public sealed class VpnEngineService : IAsyncDisposable
     private readonly object _siteTunnelLock = new();
 
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
-    private readonly SemaphoreSlim _privateDnsConcurrency = new(8, 8);
+    private readonly SemaphoreSlim _privateDnsConcurrency = new(32, 32);
     private readonly SemaphoreSlim _reconnectWakeSignal = new(0, 1);
 
     private CancellationTokenSource? _runCts;
@@ -71,6 +73,7 @@ public sealed class VpnEngineService : IAsyncDisposable
     public event Action<TrafficLogEntry>? TrafficLogged;
     public event Action<AetherIdentitySummary>? IdentityEnrolled;
     public event Action<string?>? ProxyBypassIpChanged;
+    public event Action<string?>? SystemProxyBypassChanged;
 
     public string? ActiveProxyBypassIp
     {
@@ -80,8 +83,57 @@ public sealed class VpnEngineService : IAsyncDisposable
         }
     }
 
+    private volatile string? _activeSystemProxySummary;
+    public string? ActiveSystemProxySummary => _activeSystemProxySummary;
+
     private string[] _allowedAdapters = [];
+    private volatile bool _bypassOtherVpns = true;
+    private volatile bool _bypassSystemProxy = true;
+    private string? _lastSystemProxyKey;
+    private string[] _activeSystemProxyIps = [];
+    private readonly object _sysProxyLock = new();
     private readonly System.Threading.Timer _allowedAdapterTimer;
+
+    private static readonly string[] ThirdPartyVpnKeywords =
+    [
+        "OpenVPN", "WireGuard", "TAP-Windows", "Wintun", "Tailscale", "ZeroTier",
+        "Privado", "Proton", "Mullvad", "NordLynx", "NordVPN", "ExpressVPN",
+        "Surfshark", "Cisco AnyConnect", "Fortinet", "GlobalProtect", "SonicWall",
+        "SoftEther", "Outline", "Amnezia", "Clash", "Sing-box", "Mihomo", "v2ray",
+        "CloudflareWARP"
+    ];
+
+    public static bool IsThirdPartyVpnAdapter(NetworkInterface nic)
+    {
+        if (nic.Name.Equals("xPrivacyGuard", StringComparison.OrdinalIgnoreCase)) return false;
+        if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) return false;
+
+        var desc = nic.Description ?? "";
+        var name = nic.Name ?? "";
+
+        if (desc.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("WSL", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("Teredo", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("isatap", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("6to4", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (nic.NetworkInterfaceType == NetworkInterfaceType.Ppp)
+            return true;
+
+        foreach (var kw in ThirdPartyVpnKeywords)
+        {
+            if (desc.Contains(kw, StringComparison.OrdinalIgnoreCase)
+                || name.Contains(kw, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /// <summary>Updates adapter names that bypass the kill switch (applied immediately and re-checked every 2s).</summary>
     public void SetAllowedAdapters(IEnumerable<string> names)
@@ -94,36 +146,209 @@ public sealed class VpnEngineService : IAsyncDisposable
     {
         try
         {
-            var names = _allowedAdapters;
-            if (names.Length == 0 || !_wfp.IsActive) return;
+            if (!_wfp.IsActive) return;
+            var manualNames = _allowedAdapters;
+            var bypassOthers = _bypassOtherVpns;
             var luids = new List<ulong>();
-            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (!names.Contains(nic.Name, StringComparer.OrdinalIgnoreCase)) continue;
+                if (nic.Name.Equals("xPrivacyGuard", StringComparison.OrdinalIgnoreCase)) continue;
+                var isManual = manualNames.Contains(nic.Name, StringComparer.OrdinalIgnoreCase);
+                var isAutoVpn = bypassOthers && IsThirdPartyVpnAdapter(nic);
+                if (!isManual && !isAutoVpn) continue;
                 if (!Guid.TryParse(nic.Id, out var guid)) continue;
                 if (IpHelperNative.ConvertInterfaceGuidToLuid(ref guid, out var luid) == 0 && luid != 0)
                     luids.Add(luid);
             }
-            if (luids.Count > 0) _wfp.SyncAllowedAdapters(luids);
+            _wfp.SyncAllowedAdapters(luids);
         }
         catch { /* best effort; retried on next tick */ }
+    }
+
+    private void SyncSystemProxyBypass(bool forceRefresh = false)
+    {
+        try
+        {
+            var enabled = _bypassSystemProxy;
+            var rawKey = "";
+            if (enabled)
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", writable: false);
+                var proxyEnable = key?.GetValue("ProxyEnable") is int pe ? pe : 0;
+                var proxyServer = key?.GetValue("ProxyServer") as string ?? "";
+                if (proxyEnable != 0 && !string.IsNullOrWhiteSpace(proxyServer))
+                    rawKey = proxyServer.Trim();
+            }
+
+            string[] resolvedIps;
+            string? summary;
+            bool changed;
+            lock (_sysProxyLock)
+            {
+                changed = forceRefresh || !string.Equals(_lastSystemProxyKey, rawKey, StringComparison.Ordinal);
+                if (!changed)
+                {
+                    // Keep WFP/Wintun in sync even if tunnel just came up
+                    if (_wfp.IsActive && _activeSystemProxyIps.Length > 0)
+                        _wfp.SyncSystemProxyBypassIps(_activeSystemProxyIps);
+                    if (_wintun is not null && _activeSystemProxyIps.Length > 0)
+                        _wintun.SyncSystemProxyBypassIps(_activeSystemProxyIps);
+                    return;
+                }
+
+                _lastSystemProxyKey = rawKey;
+                if (string.IsNullOrEmpty(rawKey))
+                {
+                    resolvedIps = [];
+                    summary = null;
+                }
+                else
+                {
+                    var hosts = ParseSystemProxyHosts(rawKey);
+                    var ipSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var h in hosts)
+                    {
+                        if (IPAddress.TryParse(h, out var directIp))
+                        {
+                            if (NetworkAddressHelper.IsPublicRoutableIpv4(directIp))
+                                ipSet.Add(directIp.ToString());
+                        }
+                        else
+                        {
+                            try
+                            {
+                                foreach (var addr in Dns.GetHostAddresses(h))
+                                {
+                                    if (NetworkAddressHelper.IsPublicRoutableIpv4(addr))
+                                        ipSet.Add(addr.ToString());
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                    resolvedIps = [.. ipSet];
+                    summary = hosts.Count > 0
+                        ? (resolvedIps.Length > 0
+                            ? $"{string.Join(", ", hosts)} ({string.Join(", ", resolvedIps)})"
+                            : $"{string.Join(", ", hosts)} (local / no public IPv4)")
+                        : null;
+                }
+
+                _activeSystemProxyIps = resolvedIps;
+                var prevSummary = _activeSystemProxySummary;
+                _activeSystemProxySummary = summary;
+                if (!string.Equals(prevSummary, summary, StringComparison.Ordinal))
+                    SystemProxyBypassChanged?.Invoke(summary);
+            }
+
+            _wfp.SyncSystemProxyBypassIps(resolvedIps);
+            _wintun?.SyncSystemProxyBypassIps(resolvedIps);
+        }
+        catch { /* Best-effort system proxy inspection. */ }
+    }
+
+    private static List<string> ParseSystemProxyHosts(string proxyServer)
+    {
+        var hosts = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in proxyServer.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var token = part;
+            var eq = token.IndexOf('=');
+            if (eq >= 0) token = token[(eq + 1)..].Trim();
+            if (token.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) token = token[7..];
+            else if (token.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) token = token[8..];
+            else if (token.StartsWith("socks://", StringComparison.OrdinalIgnoreCase)) token = token[8..];
+            else if (token.StartsWith("socks5://", StringComparison.OrdinalIgnoreCase)) token = token[9..];
+
+            var slash = token.IndexOf('/');
+            if (slash >= 0) token = token[..slash];
+
+            string host;
+            if (token.StartsWith('['))
+            {
+                var close = token.IndexOf(']');
+                host = close > 1 ? token[1..close] : token;
+            }
+            else
+            {
+                var colon = token.LastIndexOf(':');
+                host = colon > 0 && token.Count(c => c == ':') == 1 ? token[..colon] : token;
+            }
+
+            host = host.Trim();
+            if (host.Length == 0 || host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (IPAddress.TryParse(host, out var ip) && NetworkAddressHelper.IsPrivateOrLocalAddress(ip))
+                continue;
+            if (seen.Add(host))
+                hosts.Add(host);
+        }
+        return hosts;
+    }
+
+    public void ApplySplitTunnelUpdatesLive(AppSettings settings)
+    {
+        _activeSettings = settings;
+        _allowedAdapters = settings.AllowedAdapters
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        _bypassOtherVpns = settings.SplitTunnel.BypassOtherVpns;
+        _bypassSystemProxy = settings.SplitTunnel.BypassSystemProxy;
+        SetProxyBypassEnabled(settings.SplitTunnel.BypassProxyTraffic);
+
+        if (_wfp.IsActive)
+        {
+            _wfp.SyncExcludedExecutables(settings.SplitTunnel.GetEffectiveExcludedExecutables());
+            var cidrs = settings.SplitTunnel.GetNormalizedCustomExcludedCidrs();
+            _wfp.SyncCustomBypassCidrs(cidrs);
+            _wintun?.SyncCustomBypassCidrs(cidrs);
+            SyncAllowedAdapters();
+        }
+        SyncSystemProxyBypass(forceRefresh: true);
+
+        if (_wintun is { } activeWintun && _status == TunnelStatus.Connected)
+        {
+            _ = Task.Run(() => PreResolveSplitTunnelHostsAsync(activeWintun, settings, CancellationToken.None));
+        }
+    }
+
+    public void RefreshPrivateDnsLive(AppSettings settings)
+    {
+        _activeSettings = settings;
+        if (_status == TunnelStatus.Connected)
+        {
+            _ = Task.Run(() => WintunAdapter.ApplySplitDnsNrptLive(
+                settings.ZeroTrustDns.PrivateDomain,
+                settings.ZeroTrustDns.PrivateDnsServer));
+        }
     }
 
     public VpnEngineService(SettingsStore settingsStore)
     {
         _settingsStore = settingsStore;
-        _allowedAdapters = settingsStore.Load().AllowedAdapters.ToArray();
-        _allowedAdapterTimer = new System.Threading.Timer(_ => SyncAllowedAdapters(), null, 2000, 2000);
+        var initial = settingsStore.Load();
+        _allowedAdapters = initial.AllowedAdapters.ToArray();
+        _bypassOtherVpns = initial.SplitTunnel.BypassOtherVpns;
+        _bypassSystemProxy = initial.SplitTunnel.BypassSystemProxy;
+        _ = Task.Run(WintunAdapter.CleanupSplitDnsNrptRules);
+        _allowedAdapterTimer = new System.Threading.Timer(_ =>
+        {
+            SyncAllowedAdapters();
+            SyncSystemProxyBypass();
+        }, null, 2000, 2000);
         _connectivityMonitor.SystemSuspending += OnSystemSuspending;
         _connectivityMonitor.SystemResumed += OnSystemResumed;
         _connectivityMonitor.NetworkChanged += OnNetworkChanged;
         _siteTunnelBypassServer = new SiteTunnelBypassServer(
             SetManagedSiteTunnelBypassIp,
             () => (_status == TunnelStatus.Connected, _managedSiteTunnelBypassIp));
-        if (_settingsStore.Load().SplitTunnel.BypassProxyTraffic)
+        if (initial.SplitTunnel.BypassProxyTraffic)
         {
             _siteTunnelBypassServer.Start();
         }
+        SyncSystemProxyBypass(forceRefresh: true);
     }
 
     public void SetProxyBypassEnabled(bool enabled)
@@ -236,13 +461,18 @@ public sealed class VpnEngineService : IAsyncDisposable
             : new CancellationTokenSource();
         var ct = _runCts.Token;
 
+        _bypassOtherVpns = settings.SplitTunnel.BypassOtherVpns;
+        _bypassSystemProxy = settings.SplitTunnel.BypassSystemProxy;
         var excludedExes = settings.SplitTunnel.GetEffectiveExcludedExecutables();
+        var customCidrs = settings.SplitTunnel.GetNormalizedCustomExcludedCidrs();
+        var privateDnsServer = settings.ZeroTrustDns.PrivateDnsServer;
 
         if (settings.KillSwitchEnabled)
         {
-            VpnLogger.Info("WFP", $"Applying pre-connect fail-closed policy (lanBypass={settings.LanBypassEnabled}, excludedExes={excludedExes.Count})");
-            _wfp.ApplyPolicy(0, true, settings.LanBypassEnabled, excludedExes);
+            VpnLogger.Info("WFP", $"Applying pre-connect fail-closed policy (lanBypass={settings.LanBypassEnabled}, excludedExes={excludedExes.Count}, customCidrs={customCidrs.Count})");
+            _wfp.ApplyPolicy(0, true, settings.LanBypassEnabled, excludedExes, privateDnsServer, customCidrs);
             SyncAllowedAdapters();
+            SyncSystemProxyBypass(forceRefresh: true);
         }
 
         var canReuse = reuseTransport && _transport is { HasReusableIdentity: true };
@@ -273,15 +503,20 @@ public sealed class VpnEngineService : IAsyncDisposable
             lanBypass: settings.LanBypassEnabled,
             dnsServers: dnsServers,
             dnsSearchDomain: settings.ZeroTrustDns.PrivateDomain,
-            dnsServersV6: dnsServersV6);
+            dnsServersV6: dnsServersV6,
+            privateDnsServer: privateDnsServer);
         VpnLogger.Info("WINTUN", $"Adapter ready: luid=0x{_wintun.InterfaceLuid:X}, ifIndex={_wintun.InterfaceIndex}, physGw={_wintun.PhysicalGateway}, physIfIndex={_wintun.PhysicalInterfaceIndex}");
 
         _wfp.ApplyPolicy(
             _wintun.InterfaceLuid,
             settings.KillSwitchEnabled,
             settings.LanBypassEnabled,
-            excludedExes);
+            excludedExes,
+            privateDnsServer,
+            customCidrs);
+        _wintun.SyncCustomBypassCidrs(customCidrs);
         SyncAllowedAdapters();
+        SyncSystemProxyBypass(forceRefresh: true);
         VpnLogger.Info("WFP", $"Applied active tunnel policy (luid=0x{_wintun.InterfaceLuid:X}, killSwitch={settings.KillSwitchEnabled})");
 
         // Re-apply any active SiteTunnel managed bypass IP after tunnel & WFP come up
@@ -623,15 +858,15 @@ public sealed class VpnEngineService : IAsyncDisposable
             }
 
             // Local LAN & Private Split-DNS (never send local hostnames like xserver/router/*.lan out to Zero Trust)
-            if (localDnsServer is not null)
+            var dnsQ = PacketInspector.ParseOutboundDnsQuery(buf, len);
+            if (dnsQ is not null)
             {
-                var dnsQ = PacketInspector.ParseOutboundDnsQuery(buf, len);
-                if (dnsQ is not null)
+                var isLocalOnly = ZeroTrustDnsConfig.IsLocalLanHostname(dnsQ.Value.QName);
+                var isPrivateDomain = settings.ZeroTrustDns.IsPrivateDnsConfigured
+                                      && settings.ZeroTrustDns.MatchesPrivateDomain(dnsQ.Value.QName);
+                if (isLocalOnly || isPrivateDomain)
                 {
-                    var isLocalOnly = ZeroTrustDnsConfig.IsLocalLanHostname(dnsQ.Value.QName);
-                    var isPrivateDomain = settings.ZeroTrustDns.IsPrivateDnsConfigured
-                                          && settings.ZeroTrustDns.MatchesPrivateDomain(dnsQ.Value.QName);
-                    if ((isLocalOnly || isPrivateDomain) && _privateDnsConcurrency.Wait(0))
+                    if (localDnsServer is not null && _privateDnsConcurrency.Wait(0))
                     {
                         var origCopy = new byte[len];
                         Buffer.BlockCopy(buf, 0, origCopy, 0, len);
@@ -647,7 +882,6 @@ public sealed class VpnEngineService : IAsyncDisposable
                                 {
                                     var replyPkt = PacketInspector.BuildDnsReplyFromUpstream(origCopy, origCopy.Length, dnsResp);
                                     if (replyPkt is not null) wintun.SendPacket(replyPkt, replyPkt.Length);
-                                    return;
                                 }
                             }
                             catch { }
@@ -655,14 +889,17 @@ public sealed class VpnEngineService : IAsyncDisposable
                             {
                                 _privateDnsConcurrency.Release();
                             }
-                            if (!isLocalOnly)
-                            {
-                                transport.SendPacketFast(origCopy, origCopy.Length);
-                            }
                         }, ct);
-                        continue;
                     }
+                    // Never leak local or private-domain DNS queries out to the Zero Trust MASQUE tunnel.
+                    continue;
                 }
+            }
+
+            // Never send private LAN, loopback, link-local, multicast, or ULA packets over Cloudflare MASQUE.
+            if (settings.LanBypassEnabled && PacketInspector.IsPrivateOrLocalDestination(buf, len))
+            {
+                continue;
             }
 
             var sendRc = transport.SendPacketFast(buf, len);
@@ -771,15 +1008,21 @@ public sealed class VpnEngineService : IAsyncDisposable
             if (PacketInspector.IsIcmpEchoReplyV4(buf, len, HealthProbeIcmpId))
                 continue;
 
-            // Inspect inbound DNS responses for split-tunneled streaming & gaming domains
+            // Inspect inbound DNS responses for split-tunneled streaming, cloud, & gaming domains
+            // (never inspect or manipulate local/private LAN hostnames)
             var dnsAns = PacketInspector.ParseInboundDnsResponse(buf, len);
-            if (dnsAns is not null && settings.SplitTunnel.IsDomainExcluded(dnsAns.Value.QName))
+            if (dnsAns is not null
+                && !settings.ZeroTrustDns.ShouldResolveLocally(dnsAns.Value.QName)
+                && settings.SplitTunnel.IsDomainExcluded(dnsAns.Value.QName))
             {
-                if (dnsAns.Value.Ipv4Answers.Count > 0)
+                var publicIps = dnsAns.Value.Ipv4Answers
+                    .Where(ip => IPAddress.TryParse(ip, out var parsed) && NetworkAddressHelper.IsPublicRoutableIpv4(parsed))
+                    .ToList();
+                if (publicIps.Count > 0)
                 {
                     Interlocked.Increment(ref _bypassCount);
-                    RecordLog("SPLIT", dnsAns.Value.QName, false, "SPLIT_BYPASS", $"Direct route ({dnsAns.Value.Ipv4Answers.Count} IP)");
-                    foreach (var ip in dnsAns.Value.Ipv4Answers)
+                    RecordLog("SPLIT", dnsAns.Value.QName, false, "SPLIT_BYPASS", $"Direct route ({publicIps.Count} IP)");
+                    foreach (var ip in publicIps)
                     {
                         // Install WFP permit + native /32 physical route SYNCHRONOUSLY BEFORE delivering the
                         // DNS reply to Wintun (~50µs via CreateIpForwardEntry2) so the app's very first TCP SYN
@@ -841,6 +1084,7 @@ public sealed class VpnEngineService : IAsyncDisposable
                         .ConfigureAwait(false);
                     foreach (var addr in addrs)
                     {
+                        if (!NetworkAddressHelper.IsPublicRoutableIpv4(addr)) continue;
                         var ip = addr.ToString();
                         if (seen.TryAdd(ip, 0))
                         {
