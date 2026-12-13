@@ -600,33 +600,17 @@
                 <Border Height="1" Background="{StaticResource PanelBorder}" Margin="0,0,0,12"/>
 
                 <!-- Row 2: Windows System Proxy -->
-                <Grid Margin="0,0,0,12">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
-                  <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                    <TextBlock Text="Windows System Proxy" FontSize="13" FontWeight="SemiBold"/>
-                    <TextBlock Text="Bypass remote proxy servers configured in Windows Internet Settings so external proxy connections aren't double-tunneled." FontSize="11" Foreground="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                    <TextBlock x:Name="SystemProxyStatusPillText" Text="System proxy: None configured" FontSize="11" Foreground="{StaticResource AccentBlue}" Margin="0,4,0,0"/>
-                  </StackPanel>
-                  <ToggleButton x:Name="SplitSystemProxyToggle" Grid.Column="1" Style="{StaticResource ModernToggleSwitchStyle}" Checked="SplitPreset_Changed" Unchecked="SplitPreset_Changed"/>
-                </Grid>
-
-                <Border Height="1" Background="{StaticResource PanelBorder}" Margin="0,0,0,12"/>
-
-                <!-- Row 3: SiteTunnel Live Proxy Sync -->
                 <Grid>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                   </Grid.ColumnDefinitions>
                   <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                    <TextBlock Text="SiteTunnel Live Proxy Sync" FontSize="13" FontWeight="SemiBold"/>
-                    <TextBlock Text="Auto-exclude only the active remote proxy IP managed by SiteTunnel via local loopback IPC." FontSize="11" Foreground="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                    <TextBlock x:Name="ProxyBypassStatusText" Text="Active proxy bypass: None" FontSize="11" Foreground="{StaticResource AccentBlue}" Margin="0,4,0,0"/>
+                    <TextBlock Text="Windows System Proxy" FontSize="13" FontWeight="SemiBold"/>
+                    <TextBlock Text="Bypass remote proxy servers configured in Windows Internet Settings or local proxy tools so external proxy traffic isn't double-tunneled." FontSize="11" Foreground="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    <TextBlock x:Name="SystemProxyStatusPillText" Text="System proxy: None configured" FontSize="11" Foreground="{StaticResource AccentBlue}" Margin="0,4,0,0"/>
                   </StackPanel>
-                  <ToggleButton x:Name="SplitProxyTrafficToggle" Grid.Column="1" Style="{StaticResource ModernToggleSwitchStyle}" Checked="SplitPreset_Changed" Unchecked="SplitPreset_Changed"/>
+                  <ToggleButton x:Name="SplitSystemProxyToggle" Grid.Column="1" Style="{StaticResource ModernToggleSwitchStyle}" Checked="SplitPreset_Changed" Unchecked="SplitPreset_Changed"/>
                 </Grid>
               </StackPanel>
             </Border>

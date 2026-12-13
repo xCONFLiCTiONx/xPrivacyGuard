@@ -37,6 +37,10 @@
     <SolidColorBrush x:Key="SubtleText" Color="{StaticResource SubtleTextColor}"/>
     <SolidColorBrush x:Key="PanelBorder" Color="{StaticResource BorderColor}"/>
 
+    <!-- Dark System Tooltip Brush Overrides -->
+    <SolidColorBrush x:Key="{x:Static SystemColors.InfoBrushKey}" Color="#1A1A1E"/>
+    <SolidColorBrush x:Key="{x:Static SystemColors.InfoTextBrushKey}" Color="#F4F4F5"/>
+
     <!-- Suppress WPF's default dotted keyboard focus adorner globally (including on Alt+Tab) -->
     <Style x:Key="{x:Static SystemParameters.FocusVisualStyleKey}" TargetType="Control">
       <Setter Property="Template">
@@ -54,6 +58,42 @@
     <Style TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource AppText}"/>
       <Setter Property="FontFamily" Value="Segoe UI"/>
+    </Style>
+
+    <!-- Custom Dark ToolTip (prevents white-on-white Aero2 tooltip) -->
+    <Style TargetType="ToolTip">
+      <Setter Property="OverridesDefaultStyle" Value="True"/>
+      <Setter Property="Background" Value="#222227"/>
+      <Setter Property="BorderBrush" Value="#3F3F46"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="{StaticResource AppText}"/>
+      <Setter Property="FontFamily" Value="Segoe UI"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="MaxWidth" Value="380"/>
+      <Setter Property="HasDropShadow" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToolTip">
+            <Border Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="8"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter>
+                <ContentPresenter.Resources>
+                  <Style TargetType="TextBlock">
+                    <Setter Property="TextWrapping" Value="Wrap"/>
+                    <Setter Property="Foreground" Value="{StaticResource AppText}"/>
+                    <Setter Property="FontFamily" Value="Segoe UI"/>
+                    <Setter Property="FontSize" Value="12"/>
+                  </Style>
+                </ContentPresenter.Resources>
+              </ContentPresenter>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
 
     <!-- Rounded Dark TextBox -->

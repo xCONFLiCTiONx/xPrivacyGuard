@@ -63,10 +63,10 @@ public partial class MainWindow : Window
         BrandIconImage.Source = AppBrandDisconnectedPng;
         _vpnEngine = new VpnEngineService(_settingsStore);
         _vpnEngine.StateChanged += OnVpnStateChanged;
-        _vpnEngine.ProxyBypassIpChanged += ip =>
-            Dispatcher.BeginInvoke(() => UpdateProxyBypassStatusUi(_settings.SplitTunnel.BypassProxyTraffic, ip));
+        _vpnEngine.ProxyBypassIpChanged += _ =>
+            Dispatcher.BeginInvoke(() => UpdateSystemProxyStatusUi(_settings.SplitTunnel.BypassSystemProxy, _vpnEngine.ActiveSystemProxySummary, _vpnEngine.ActiveProxyBypassIp));
         _vpnEngine.SystemProxyBypassChanged += summary =>
-            Dispatcher.BeginInvoke(() => UpdateSystemProxyStatusUi(_settings.SplitTunnel.BypassSystemProxy, summary));
+            Dispatcher.BeginInvoke(() => UpdateSystemProxyStatusUi(_settings.SplitTunnel.BypassSystemProxy, summary, _vpnEngine.ActiveProxyBypassIp));
         _vpnEngine.TrafficLogged += OnTrafficLogged;
         _vpnEngine.IdentityEnrolled += OnIdentityEnrolled;
 
@@ -192,9 +192,7 @@ public partial class MainWindow : Window
         SplitGamingChip.IsChecked = split.BypassGamingClients;
         SplitOtherVpnsToggle.IsChecked = split.BypassOtherVpns;
         SplitSystemProxyToggle.IsChecked = split.BypassSystemProxy;
-        SplitProxyTrafficToggle.IsChecked = split.BypassProxyTraffic;
-        UpdateProxyBypassStatusUi(split.BypassProxyTraffic, _vpnEngine.ActiveProxyBypassIp);
-        UpdateSystemProxyStatusUi(split.BypassSystemProxy, _vpnEngine.ActiveSystemProxySummary);
+        UpdateSystemProxyStatusUi(split.BypassSystemProxy, _vpnEngine.ActiveSystemProxySummary, _vpnEngine.ActiveProxyBypassIp);
         RefreshCustomCidrList();
         RefreshSplitDomainsList();
         RefreshSplitAppsList();
@@ -528,13 +526,12 @@ public partial class MainWindow : Window
         split.BypassGamingClients = SplitGamingChip.IsChecked == true;
         split.BypassOtherVpns = SplitOtherVpnsToggle.IsChecked == true;
         split.BypassSystemProxy = SplitSystemProxyToggle.IsChecked == true;
-        split.BypassProxyTraffic = SplitProxyTrafficToggle.IsChecked == true;
+        split.BypassProxyTraffic = split.BypassSystemProxy;
 
         split.InvalidateCache();
         SaveSettingsSilent();
         _vpnEngine.ApplySplitTunnelUpdatesLive(_settings);
-        UpdateProxyBypassStatusUi(split.BypassProxyTraffic, _vpnEngine.ActiveProxyBypassIp);
-        UpdateSystemProxyStatusUi(split.BypassSystemProxy, _vpnEngine.ActiveSystemProxySummary);
+        UpdateSystemProxyStatusUi(split.BypassSystemProxy, _vpnEngine.ActiveSystemProxySummary, _vpnEngine.ActiveProxyBypassIp);
         UpdateExclusionBadges();
         PopulateAllowedAdapters();
         StatusText.Text = "Updated split-tunnel exclusions (applied live)";
@@ -563,7 +560,6 @@ public partial class MainWindow : Window
 
         var proxyCount = (split.BypassOtherVpns ? 1 : 0)
                          + (split.BypassSystemProxy ? 1 : 0)
-                         + (split.BypassProxyTraffic ? 1 : 0)
                          + _settings.AllowedAdapters.Count
                          + split.CustomExcludedIpsOrCidrs.Count;
         ProxiesCountBadge.Text = $"{proxyCount}";
@@ -598,35 +594,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateProxyBypassStatusUi(bool enabled, string? activeIp)
+    private void UpdateSystemProxyStatusUi(bool enabled, string? summary, string? activeIpcIp = null)
     {
         if (!enabled)
         {
-            ProxyBypassStatusText.Text = "SiteTunnel sync: Disabled";
-            ProxyBypassStatusText.Foreground = (System.Windows.Media.Brush)FindResource("MutedText");
-        }
-        else if (!string.IsNullOrWhiteSpace(activeIp))
-        {
-            ProxyBypassStatusText.Text = $"Active SiteTunnel bypass: {activeIp}/32 (auto-managed)";
-            ProxyBypassStatusText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBlue");
-        }
-        else
-        {
-            ProxyBypassStatusText.Text = "SiteTunnel sync: Ready (no active proxy IP reported)";
-            ProxyBypassStatusText.Foreground = (System.Windows.Media.Brush)FindResource("MutedText");
-        }
-    }
-
-    private void UpdateSystemProxyStatusUi(bool enabled, string? summary)
-    {
-        if (!enabled)
-        {
-            SystemProxyStatusPillText.Text = "System proxy bypass: Disabled";
+            SystemProxyStatusPillText.Text = "Proxy bypass: Disabled";
             SystemProxyStatusPillText.Foreground = (System.Windows.Media.Brush)FindResource("MutedText");
+            return;
         }
-        else if (!string.IsNullOrWhiteSpace(summary))
+
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(summary))
+            parts.Add($"System proxy: {summary}");
+        if (!string.IsNullOrWhiteSpace(activeIpcIp))
+            parts.Add($"Local proxy IPC: {activeIpcIp}/32");
+
+        if (parts.Count > 0)
         {
-            SystemProxyStatusPillText.Text = $"Bypassing system proxy: {summary}";
+            SystemProxyStatusPillText.Text = $"Bypassing {string.Join("  •  ", parts)}";
             SystemProxyStatusPillText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBlue");
         }
         else
