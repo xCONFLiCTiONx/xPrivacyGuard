@@ -80,9 +80,40 @@ public sealed class VpnEngineService : IAsyncDisposable
         }
     }
 
+    private string[] _allowedAdapters = [];
+    private readonly System.Threading.Timer _allowedAdapterTimer;
+
+    /// <summary>Updates adapter names that bypass the kill switch (applied immediately and re-checked every 2s).</summary>
+    public void SetAllowedAdapters(IEnumerable<string> names)
+    {
+        _allowedAdapters = names.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        SyncAllowedAdapters();
+    }
+
+    private void SyncAllowedAdapters()
+    {
+        try
+        {
+            var names = _allowedAdapters;
+            if (names.Length == 0 || !_wfp.IsActive) return;
+            var luids = new List<ulong>();
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (!names.Contains(nic.Name, StringComparer.OrdinalIgnoreCase)) continue;
+                if (!Guid.TryParse(nic.Id, out var guid)) continue;
+                if (IpHelperNative.ConvertInterfaceGuidToLuid(ref guid, out var luid) == 0 && luid != 0)
+                    luids.Add(luid);
+            }
+            if (luids.Count > 0) _wfp.SyncAllowedAdapters(luids);
+        }
+        catch { /* best effort; retried on next tick */ }
+    }
+
     public VpnEngineService(SettingsStore settingsStore)
     {
         _settingsStore = settingsStore;
+        _allowedAdapters = settingsStore.Load().AllowedAdapters.ToArray();
+        _allowedAdapterTimer = new System.Threading.Timer(_ => SyncAllowedAdapters(), null, 2000, 2000);
         _connectivityMonitor.SystemSuspending += OnSystemSuspending;
         _connectivityMonitor.SystemResumed += OnSystemResumed;
         _connectivityMonitor.NetworkChanged += OnNetworkChanged;
@@ -211,6 +242,7 @@ public sealed class VpnEngineService : IAsyncDisposable
         {
             VpnLogger.Info("WFP", $"Applying pre-connect fail-closed policy (lanBypass={settings.LanBypassEnabled}, excludedExes={excludedExes.Count})");
             _wfp.ApplyPolicy(0, true, settings.LanBypassEnabled, excludedExes);
+            SyncAllowedAdapters();
         }
 
         var canReuse = reuseTransport && _transport is { HasReusableIdentity: true };
@@ -249,6 +281,7 @@ public sealed class VpnEngineService : IAsyncDisposable
             settings.KillSwitchEnabled,
             settings.LanBypassEnabled,
             excludedExes);
+        SyncAllowedAdapters();
         VpnLogger.Info("WFP", $"Applied active tunnel policy (luid=0x{_wintun.InterfaceLuid:X}, killSwitch={settings.KillSwitchEnabled})");
 
         // Re-apply any active SiteTunnel managed bypass IP after tunnel & WFP come up
@@ -861,6 +894,7 @@ public sealed class VpnEngineService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _allowedAdapterTimer.Dispose();
         _siteTunnelBypassServer.Dispose();
         _connectivityMonitor.Dispose();
         await DisconnectAsync().ConfigureAwait(false);

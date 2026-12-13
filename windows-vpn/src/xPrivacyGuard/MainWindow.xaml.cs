@@ -194,6 +194,7 @@ public partial class MainWindow : Window
         XSecApiKeyBox.Password = _settings.XSecurityApiKey;
         StartWithWindowsCheck.IsChecked = _startupManager.IsEnabled();
         LanBypassCheck.IsChecked = _settings.LanBypassEnabled;
+        PopulateAllowedAdapters();
 
         RefreshLocalPosture();
         ApplySnapshotToUi(_vpnEngine.Snapshot);
@@ -1024,6 +1025,51 @@ public partial class MainWindow : Window
             DarkMessageBox.Show(this, $"Backup import failed:\n\n{ex.Message}", "xPrivacyGuard", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
+
+    private void PopulateAllowedAdapters()
+    {
+        AllowedAdaptersPanel.Children.Clear();
+        var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                if (nic.Name.Equals("xPrivacyGuard", StringComparison.OrdinalIgnoreCase)) continue;
+                names.Add(nic.Name);
+            }
+        }
+        catch { }
+        foreach (var saved in _settings.AllowedAdapters) names.Add(saved);
+
+        foreach (var name in names)
+        {
+            var cb = new System.Windows.Controls.CheckBox
+            {
+                Content = name,
+                Margin = new Thickness(0, 0, 0, 6),
+                IsChecked = _settings.AllowedAdapters.Contains(name, StringComparer.OrdinalIgnoreCase)
+            };
+            cb.Checked += AllowedAdapter_Changed;
+            cb.Unchecked += AllowedAdapter_Changed;
+            AllowedAdaptersPanel.Children.Add(cb);
+        }
+    }
+
+    private void AllowedAdapter_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+        _settings.AllowedAdapters = AllowedAdaptersPanel.Children
+            .OfType<System.Windows.Controls.CheckBox>()
+            .Where(c => c.IsChecked == true)
+            .Select(c => c.Content?.ToString() ?? "")
+            .Where(n => n.Length > 0)
+            .ToList();
+        SaveSettingsSilent();
+        _vpnEngine.SetAllowedAdapters(_settings.AllowedAdapters);
+    }
+
+    private void RefreshAdapters_Click(object sender, RoutedEventArgs e) => PopulateAllowedAdapters();
 
     private void SaveSettingsSilent()
     {

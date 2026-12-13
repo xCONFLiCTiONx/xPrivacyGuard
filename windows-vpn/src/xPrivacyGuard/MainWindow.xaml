@@ -530,6 +530,17 @@
             </StackPanel>
           </Border>
 
+          <!-- Allowed Adapters -->
+          <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
+            <StackPanel>
+              <TextBlock Text="Allowed Adapters" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Foreground="{StaticResource MutedText}"
+                         Text="Checked adapters (e.g. another VPN) are never blocked by the kill switch, so they can connect and work alongside xPrivacyGuard. Traffic is not inspected or rerouted by xPrivacyGuard. If that VPN's client must reach its server before the adapter appears, also add its program under Split Tunnel apps."/>
+              <StackPanel x:Name="AllowedAdaptersPanel" Margin="0,0,0,10"/>
+              <Button Content="Refresh Adapters" Click="RefreshAdapters_Click" HorizontalAlignment="Left"/>
+            </StackPanel>
+          </Border>
+
           <!-- Preferences & Backup -->
           <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="12" Padding="16">
             <StackPanel>

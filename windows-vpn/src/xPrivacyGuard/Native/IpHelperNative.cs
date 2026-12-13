@@ -66,6 +66,9 @@ internal static class IpHelperNative
     [DllImport("iphlpapi.dll")]
     internal static extern uint DeleteIpForwardEntry2(ref MibIpForwardRow2 row);
 
+    [DllImport("iphlpapi.dll")]
+    internal static extern uint ConvertInterfaceGuidToLuid(ref Guid interfaceGuid, out ulong interfaceLuid);
+
     [DllImport("dnsapi.dll", EntryPoint = "DnsFlushResolverCache")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool DnsFlushResolverCache();

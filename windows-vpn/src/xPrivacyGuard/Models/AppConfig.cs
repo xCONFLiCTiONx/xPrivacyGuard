@@ -580,6 +580,9 @@ public sealed class AppSettings
     public bool AlwaysOnVpn { get; set; } = true;
     public bool KillSwitchEnabled { get; set; } = true;
     public bool LanBypassEnabled { get; set; } = true;
+
+    /// <summary>Network adapter names (e.g. a second VPN) whose traffic xPrivacyGuard must not block or touch.</summary>
+    public List<string> AllowedAdapters { get; set; } = [];
     public bool DnsFilteringEnabled { get; set; } = true;
     public bool DeepInspectionEnabled { get; set; } = true;
     public bool UseNxDomain { get; set; }

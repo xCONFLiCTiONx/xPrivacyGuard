@@ -23,6 +23,7 @@ public sealed class WfpFirewallService : IDisposable
     private readonly ConcurrentDictionary<string, byte> _permittedRemoteIps = new();
     private ulong _siteTunnelFilterId;
     private string? _siteTunnelBypassIp;
+    private readonly ConcurrentDictionary<ulong, byte> _allowedAdapterLuids = new();
 
     public bool IsActive => _engine != 0 && Volatile.Read(ref _disposed) == 0;
 
@@ -36,6 +37,7 @@ public sealed class WfpFirewallService : IDisposable
         {
             ClearPolicyInternal();
             _permittedRemoteIps.Clear();
+            _allowedAdapterLuids.Clear();
 
             var session = new WfpNative.FwpmSession0
             {
@@ -146,6 +148,30 @@ public sealed class WfpFirewallService : IDisposable
                 WfpNative.FwpmTransactionAbort0(_engine);
                 ClearPolicyInternal();
                 throw;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Permits all outbound connections that use any of the given adapters (by LUID) so user-selected
+    /// third-party adapters (e.g. a split-tunnel VPN) are never blocked by the kill switch.
+    /// Safe to call repeatedly; only new LUIDs add filters.
+    /// </summary>
+    public void SyncAllowedAdapters(IReadOnlyCollection<ulong> luids)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        lock (_engineLock)
+        {
+            if (_engine == 0) return;
+            foreach (var luid in luids)
+            {
+                if (luid == 0 || !_allowedAdapterLuids.TryAdd(luid, 0)) continue;
+                try
+                {
+                    AddInterfaceFilter($"xPrivacyGuard Allowed Adapter 0x{luid:X} V4", WfpNative.FwpmLayerAleAuthConnectV4, luid, WfpNative.FwpActionPermit, weight: 12);
+                    AddInterfaceFilter($"xPrivacyGuard Allowed Adapter 0x{luid:X} V6", WfpNative.FwpmLayerAleAuthConnectV6, luid, WfpNative.FwpActionPermit, weight: 12);
+                }
+                catch { _allowedAdapterLuids.TryRemove(luid, out _); }
             }
         }
     }
