@@ -1098,6 +1098,7 @@ public partial class MainWindow : Window
         var textBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF4, 0xF5));
         var mutedBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xA1, 0xA1, 0xAA));
 
+        var workArea = SystemParameters.WorkArea;
         var dialog = new Window
         {
             Title = "Backup Export — Credentials Detected",
@@ -1105,12 +1106,22 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ResizeMode = ResizeMode.NoResize,
             SizeToContent = SizeToContent.WidthAndHeight,
-            MaxWidth = 520,
+            MinWidth = Math.Min(560, workArea.Width - 32),
+            MaxWidth = Math.Min(640, workArea.Width - 32),
+            MaxHeight = Math.Min(580, workArea.Height - 32),
             ShowInTaskbar = false,
             Background = bgBrush,
             Foreground = textBrush
         };
         dialog.SourceInitialized += (_, _) => ApplyDarkWindowChrome(dialog);
+        dialog.Loaded += (_, _) =>
+        {
+            var wa = SystemParameters.WorkArea;
+            if (dialog.Left < wa.Left) dialog.Left = wa.Left + 8;
+            if (dialog.Top < wa.Top) dialog.Top = wa.Top + 8;
+            if (dialog.Left + dialog.ActualWidth > wa.Right) dialog.Left = Math.Max(wa.Left, wa.Right - dialog.ActualWidth - 8);
+            if (dialog.Top + dialog.ActualHeight > wa.Bottom) dialog.Top = Math.Max(wa.Top, wa.Bottom - dialog.ActualHeight - 8);
+        };
 
         var card = new System.Windows.Controls.Border
         {
@@ -1156,11 +1167,9 @@ public partial class MainWindow : Window
             Margin = new Thickness(0, 0, 0, 16)
         });
 
-        var actions = new System.Windows.Controls.StackPanel
-        {
-            Orientation = System.Windows.Controls.Orientation.Horizontal,
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Right
-        };
+        var actionsGrid = new System.Windows.Controls.Grid();
+        actionsGrid.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
+        actionsGrid.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var cancelBtn = new System.Windows.Controls.Button
         {
@@ -1169,21 +1178,30 @@ public partial class MainWindow : Window
             Background = raisedBrush,
             BorderBrush = borderBrush,
             Foreground = textBrush,
-            Margin = new Thickness(0, 0, 8, 0)
+            Padding = new Thickness(12, 7, 12, 7)
         };
         cancelBtn.Click += (_, _) =>
         {
             choice = BackupExportChoice.Cancel;
             dialog.DialogResult = false;
         };
+        System.Windows.Controls.Grid.SetColumn(cancelBtn, 0);
+
+        var rightActions = new System.Windows.Controls.StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+        };
+        System.Windows.Controls.Grid.SetColumn(rightActions, 1);
 
         var includeBtn = new System.Windows.Controls.Button
         {
-            Content = "Include Plaintext Secrets",
+            Content = "Include Secrets",
             Background = dangerBgBrush,
             BorderBrush = dangerBrush,
             Foreground = dangerBrush,
-            Margin = new Thickness(0, 0, 8, 0)
+            Padding = new Thickness(12, 7, 12, 7),
+            Margin = new Thickness(12, 0, 8, 0)
         };
         includeBtn.Click += (_, _) =>
         {
@@ -1197,7 +1215,8 @@ public partial class MainWindow : Window
             IsDefault = true,
             Background = accentBrush,
             BorderBrush = accentBrush,
-            Foreground = bgBrush
+            Foreground = bgBrush,
+            Padding = new Thickness(12, 7, 12, 7)
         };
         stripBtn.Click += (_, _) =>
         {
@@ -1205,10 +1224,11 @@ public partial class MainWindow : Window
             dialog.DialogResult = true;
         };
 
-        actions.Children.Add(cancelBtn);
-        actions.Children.Add(includeBtn);
-        actions.Children.Add(stripBtn);
-        root.Children.Add(actions);
+        rightActions.Children.Add(includeBtn);
+        rightActions.Children.Add(stripBtn);
+        actionsGrid.Children.Add(cancelBtn);
+        actionsGrid.Children.Add(rightActions);
+        root.Children.Add(actionsGrid);
 
         card.Child = root;
         dialog.Content = card;
