@@ -8,6 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>xPrivacyGuard</AssemblyName>
+    <Version>2.0.1</Version>
     <RootNamespace>xPrivacyGuard</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\xprivacyguard.ico</ApplicationIcon>
