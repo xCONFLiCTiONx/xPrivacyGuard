@@ -572,12 +572,15 @@ class CallGuardViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun handleFullBackupRestore(json: String) {
         val container = Gson().fromJson(json, BackupContainer::class.java)
 
-        container.blacklist.forEach { dao.insertBlacklistEntry(it) }
-        container.whitelist.forEach { dao.insertWhitelistEntry(it) }
-        container.callLogs.forEach { dao.insertCallLogEntry(it) }
-        container.blockedCalls.forEach { dao.insertBlockedCall(it) }
-        container.prefixBlocks.forEach { dao.insertPrefixBlock(it) }
-        container.lookupCache.forEach { dao.insertLookupResult(it) }
+        dao.replaceAllFromBackup(
+            blacklist = container.blacklist,
+            whitelist = container.whitelist,
+            callLogs = container.callLogs,
+            blockedCalls = container.blockedCalls,
+            prefixBlocks = container.prefixBlocks,
+            lookupCache = container.lookupCache
+        )
+        _selectedNumberIntel.value = null
 
         container.settings?.let { s ->
             settingsRepo.restoreAllSettings(s)

@@ -37,6 +37,9 @@ interface CallGuardDao {
     @Delete
     suspend fun deleteBlockedCall(call: BlockedCall)
 
+    @Query("DELETE FROM blocked_calls")
+    suspend fun deleteAllBlockedCalls()
+
     // Blacklist
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBlacklistEntry(entry: BlacklistEntry)
@@ -63,6 +66,9 @@ interface CallGuardDao {
     @Query("DELETE FROM blacklist WHERE source = :source")
     suspend fun deleteBlacklistBySource(source: String)
 
+    @Query("DELETE FROM blacklist")
+    suspend fun deleteAllBlacklist()
+
     // Whitelist
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWhitelistEntry(entry: WhitelistEntry)
@@ -86,6 +92,9 @@ interface CallGuardDao {
     @Delete
     suspend fun deleteWhitelistEntry(entry: WhitelistEntry)
 
+    @Query("DELETE FROM whitelist")
+    suspend fun deleteAllWhitelist()
+
     // Prefix Blocks
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPrefixBlock(block: PrefixBlock)
@@ -98,6 +107,33 @@ interface CallGuardDao {
 
     @Delete
     suspend fun deletePrefixBlock(block: PrefixBlock)
+
+    @Query("DELETE FROM prefix_blocks")
+    suspend fun deleteAllPrefixBlocks()
+
+    @Transaction
+    suspend fun replaceAllFromBackup(
+        blacklist: List<BlacklistEntry>,
+        whitelist: List<WhitelistEntry>,
+        callLogs: List<CallLogEntry>,
+        blockedCalls: List<BlockedCall>,
+        prefixBlocks: List<PrefixBlock>,
+        lookupCache: List<PhoneLookupResult>
+    ) {
+        deleteAllBlacklist()
+        deleteAllWhitelist()
+        deleteAllCallLogs()
+        deleteAllBlockedCalls()
+        deleteAllPrefixBlocks()
+        clearLookupCache()
+
+        blacklist.forEach { insertBlacklistEntry(it) }
+        whitelist.forEach { insertWhitelistEntry(it) }
+        callLogs.forEach { insertCallLogEntry(it) }
+        blockedCalls.forEach { insertBlockedCall(it) }
+        prefixBlocks.forEach { insertPrefixBlock(it) }
+        lookupCache.forEach { insertLookupResult(it) }
+    }
 
     // Global Spam
     @Insert(onConflict = OnConflictStrategy.REPLACE)
