@@ -22,6 +22,7 @@ import java.util.Date
 import java.util.Locale
 
 object LocalBackupManager {
+    private const val BACKUP_ROOT_FOLDER = "Backups"
     private const val BACKUP_FOLDER_NAME = "CallGuardShield"
     private const val BACKUP_PREFIX = "Call_Guard_Shield_"
     private const val BACKUP_EXT = ".bak"
@@ -57,11 +58,11 @@ object LocalBackupManager {
     }
 
     fun getBackupDirectory(): File {
-        val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-        return File(docs, BACKUP_FOLDER_NAME)
+        val backupsRoot = File(Environment.getExternalStorageDirectory(), BACKUP_ROOT_FOLDER)
+        return File(backupsRoot, BACKUP_FOLDER_NAME)
     }
 
-    fun getDisplayBackupPath(): String = "Documents/$BACKUP_FOLDER_NAME"
+    fun getDisplayBackupPath(): String = "$BACKUP_ROOT_FOLDER/$BACKUP_FOLDER_NAME"
 
     suspend fun performLocalBackup(context: Context): Result<File> = withContext(Dispatchers.IO) {
         try {
