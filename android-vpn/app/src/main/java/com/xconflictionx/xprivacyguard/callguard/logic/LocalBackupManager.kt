@@ -17,16 +17,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 object LocalBackupManager {
     private const val BACKUP_ROOT_FOLDER = "Backups"
-    private const val BACKUP_FOLDER_NAME = "CallGuardShield"
-    private const val BACKUP_PREFIX = "Call_Guard_Shield_"
-    private const val BACKUP_EXT = ".bak"
-    private const val MAX_DAILY_BACKUPS = 7
+    const val BACKUP_FILE_NAME = "Call_Guard_Shield.bak"
+    private const val BACKUP_TEMP_FILE_NAME = "Call_Guard_Shield.bak.tmp"
 
     fun hasStoragePermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -58,11 +53,10 @@ object LocalBackupManager {
     }
 
     fun getBackupDirectory(): File {
-        val backupsRoot = File(Environment.getExternalStorageDirectory(), BACKUP_ROOT_FOLDER)
-        return File(backupsRoot, BACKUP_FOLDER_NAME)
+        return File(Environment.getExternalStorageDirectory(), BACKUP_ROOT_FOLDER)
     }
 
-    fun getDisplayBackupPath(): String = "$BACKUP_ROOT_FOLDER/$BACKUP_FOLDER_NAME"
+    fun getDisplayBackupPath(): String = BACKUP_ROOT_FOLDER
 
     suspend fun performLocalBackup(context: Context): Result<File> = withContext(Dispatchers.IO) {
         try {
@@ -93,9 +87,8 @@ object LocalBackupManager {
                 throw IllegalStateException("Unable to create backup directory: ${dir.absolutePath}")
             }
 
-            val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-            val targetFile = File(dir, "$BACKUP_PREFIX$dateStamp$BACKUP_EXT")
-            val tempFile = File(dir, "$BACKUP_PREFIX$dateStamp.tmp")
+            val targetFile = File(dir, BACKUP_FILE_NAME)
+            val tempFile = File(dir, BACKUP_TEMP_FILE_NAME)
 
             tempFile.writeText(json, Charsets.UTF_8)
             if (targetFile.exists()) {
@@ -106,26 +99,13 @@ object LocalBackupManager {
                 tempFile.delete()
             }
 
-            pruneOldBackups(dir)
             settingsRepo.updateLastLocalBackupTime(System.currentTimeMillis())
 
-            CallGuardConsoleLogger.log("BACKUP", "Saved local backup: ${targetFile.name}", CallGuardLogLevel.INFO)
+            CallGuardConsoleLogger.log("BACKUP", "Saved local backup: ${targetFile.absolutePath}", CallGuardLogLevel.INFO)
             Result.success(targetFile)
         } catch (e: Exception) {
             CallGuardConsoleLogger.log("BACKUP", "Local backup failed: ${e.message}", CallGuardLogLevel.ERROR)
             Result.failure(e)
-        }
-    }
-
-    private fun pruneOldBackups(dir: File) {
-        val backups = dir.listFiles { file ->
-            file.isFile && file.name.startsWith(BACKUP_PREFIX) && file.name.endsWith(BACKUP_EXT)
-        }?.sortedByDescending { it.lastModified() } ?: return
-
-        if (backups.size > MAX_DAILY_BACKUPS) {
-            backups.drop(MAX_DAILY_BACKUPS).forEach { oldFile ->
-                runCatching { oldFile.delete() }
-            }
         }
     }
 }

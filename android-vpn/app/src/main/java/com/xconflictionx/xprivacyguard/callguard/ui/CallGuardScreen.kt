@@ -1229,7 +1229,7 @@ private fun CallGuardControlsTab(
                 Column(modifier = Modifier.padding(14.dp)) {
                     CgSettingToggle(
                         title = "Automatic Daily Local Backup",
-                        description = "Backs up lists, call logs, and rules daily to ${LocalBackupManager.getDisplayBackupPath()} (keeps last 7 days).",
+                        description = "Overwrites ${LocalBackupManager.getDisplayBackupPath()}/${LocalBackupManager.BACKUP_FILE_NAME} daily with lists, call logs, and rules.",
                         checked = settings.autoLocalBackupEnabled,
                         onCheckedChange = { enabled ->
                             viewModel.updateAutoLocalBackupEnabled(enabled)
