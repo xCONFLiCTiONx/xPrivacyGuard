@@ -4,6 +4,8 @@
 
 Instead of juggling separate VPN apps, DNS firewalls, ad blockers, and browser privacy extensions, xPrivacyGuard brings encrypted Cloudflare One MASQUE tunneling, on-device packet and DNS filtering, and anti-fingerprinting together under one fast, locally controlled roof.
 
+> **Fresh setup:** See the [xPrivacyGuard Setup Guide](Guide.md) for Windows, Android phone, Chrome extension, and optional self-hosted filter-list installation.
+
 ---
 
 ## Why xPrivacyGuard?
@@ -83,7 +85,7 @@ Instead of juggling separate VPN apps, DNS firewalls, ad blockers, and browser p
 | `android-vpn/` | Android Full VPN & Filter Client (Kotlin + Aether) | `.\android-vpn\.build.ps1` |
 | `android-vpn-lite/` | Android Lite Local DNS Firewall | `.\android-vpn-lite\.build.ps1` |
 | `chrome-extension/` | Chrome Manifest V3 Privacy Extension | `.\chrome-extension\.build.ps1` |
-| `privacy-filters/` | Curated Network & Privacy Filter Lists | Self-hosted (`https://filters.xserver.local/<list>/filters.txt`) or local import |
+| `privacy-filters/` | Curated Network & Privacy Filter Lists | Self-hosted from an HTTPS URL you configure, or imported locally |
 | `assets/` | Shared Brand Icons (`icon.svg`, `icon-512.png`, `icon.ico`) | — |
 
 ## Design System
